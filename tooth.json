@@ -1,0 +1,54 @@
+{
+  "format_version": 3,
+  "format_uuid": "289f771f-2c9a-4d73-9f3f-8492495a924d",
+  "tooth": "github.com/sh-ayu/JavaUI",
+  "version": "1.0.0",
+  "info": {
+    "name": "JavaUI",
+    "description": "Java-style menus, world creation, HUD, player list and inventory controls for Minecraft Bedrock on Windows.",
+    "avatar_url": "https://raw.githubusercontent.com/sh-ayu/JavaUI/main/assets/icon.png",
+    "tags": [
+      "platform:levilamina",
+      "type:mod"
+    ]
+  },
+  "variants": [
+    {
+      "label": "client",
+      "platform": "win-x64",
+      "dependencies": {
+        "github.com/LiteLDev/LeviLamina#client": "26.60.*"
+      },
+      "assets": [
+        {
+          "type": "zip",
+          "urls": [
+            "https://{{tooth}}/releases/download/v{{version}}/JavaUI-client-windows-x64.zip"
+          ],
+          "placements": [
+            {
+              "type": "dir",
+              "src": "JavaUI/",
+              "dest": "mods/JavaUI/"
+            }
+          ]
+        }
+      ],
+      "preserve_files": [
+        "mods/JavaUI/config/config.json",
+        "mods/JavaUI/data/global_resource_packs.json"
+      ],
+      "remove_files": [],
+      "scripts": {
+        "pre_install": [],
+        "install": [],
+        "post_install": [],
+        "pre_pack": [],
+        "post_pack": [],
+        "pre_uninstall": [],
+        "uninstall": [],
+        "post_uninstall": []
+      }
+    }
+  ]
+}

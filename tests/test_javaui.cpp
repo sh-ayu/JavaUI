@@ -1,0 +1,1560 @@
+// xmake's release mode appends -DNDEBUG after add_undefines, so force assertions on here.
+#undef NDEBUG
+
+#include "core/DisconnectInfo.h"
+#include "core/FlatWorld.h"
+#include "core/GameRules.h"
+#include "core/HudModel.h"
+#include "core/InventoryActions.h"
+#include "core/JavaTheme.h"
+#include "core/JavaUIConfig.h"
+#include "core/Lang.h"
+#include "core/RakNetPinger.h"
+#include "core/ResourcePacks.h"
+#include "core/SettingsModel.h"
+#include "core/TabListModel.h"
+#include "core/TextEdit.h"
+#include "core/TooltipModel.h"
+#include "core/WorldScanner.h"
+#include "ui/HudRenderer.h"
+#include "ui/JavaWidgets.h"
+#include "ui/MenuRouter.h"
+#include "ui/TabListRenderer.h"
+#include "ui/TooltipRenderer.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace javaui;
+using namespace javaui::ui;
+
+class MockRenderer final : public IRenderer {
+public:
+    int                      fillCount   = 0;
+    int                      borderCount = 0;
+    int                      textCount   = 0;
+    int                      clipDepth   = 0;
+    std::vector<std::string> texts;
+    std::vector<Rect>        textRects;
+    std::vector<std::pair<Rect, Color>> fills;
+
+    void fillRect(Rect const& r, Color const& c) override {
+        assert(std::isfinite(r.x0) && std::isfinite(r.y0) && std::isfinite(r.x1) && std::isfinite(r.y1));
+        assert(std::isfinite(c.a));
+        ++fillCount;
+        fills.emplace_back(r, c);
+    }
+
+    bool hasFill(float x0, float y0, float x1, float y1, float alpha) const {
+        for (auto const& [r, c] : fills) {
+            if (std::abs(r.x0 - x0) < 0.01f && std::abs(r.y0 - y0) < 0.01f && std::abs(r.x1 - x1) < 0.01f
+                && std::abs(r.y1 - y1) < 0.01f && std::abs(c.a - alpha) < 0.01f) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void drawBorder(Rect const& r, Color const& /*c*/, float /*thickness*/) override {
+        assert(std::isfinite(r.x0) && std::isfinite(r.y0) && std::isfinite(r.x1) && std::isfinite(r.y1));
+        ++borderCount;
+    }
+
+    void drawText(Rect const& r, std::string_view text, Color const& /*c*/, float /*scale*/, TextAlign /*align*/, bool /*shadow*/) override {
+        ++textCount;
+        texts.emplace_back(text);
+        textRects.push_back(r);
+    }
+
+    float measureText(std::string_view text, float scale) override {
+        return static_cast<float>(text.size()) * 6.0f * scale;
+    }
+
+    int                      clipPushes  = 0;
+    std::vector<Rect>        clipRects;
+    void pushClip(Rect const& r) override {
+        ++clipDepth;
+        ++clipPushes;
+        clipRects.push_back(r);
+    }
+    void popClip() override {
+        assert(clipDepth > 0);
+        --clipDepth;
+    }
+};
+
+void testConfigDefaultsAndBackwardCompat() {
+    auto def = JavaUIConfig::defaults();
+    assert(def.enabled == true);
+    assert(def.uiStyle == UiStyle::Modern_1_20_5);
+    assert(def.menu.enabled && def.hud.enabled && def.tab.enabled && def.container.enabled);
+    assert(def.container.shortcutsEnabled && def.container.shortcutHotbarSwap && def.container.shortcutOffhandSwap);
+    assert(def.container.offhandSwapKeyVk == 0x46);
+    assert(def.container.shortcutHoverDrop && def.container.shortcutDoubleClick);
+
+    // Roundtrip serialization
+    def.uiStyle                    = UiStyle::Classic_1_20_4;
+    def.container.offhandSwapKeyVk = 'V';
+    def.servers.push_back(SavedServer{"Test Server", "play.example.com", 19132, true, 12345});
+    std::string json   = def.toJson();
+    auto        parsed = JavaUIConfig::parseJson(json);
+    assert(parsed.uiStyle == UiStyle::Classic_1_20_4);
+    assert(parsed.container.offhandSwapKeyVk == 'V');
+    assert(parsed.servers.size() == 1);
+    assert(parsed.servers[0].host == "play.example.com");
+    assert(parsed.servers[0].port == 19132);
+
+    // Backward compatibility: legacy partial config should keep defaults for missing new fields
+    auto partial = JavaUIConfig::parseJson(R"({ "enabled": true, "hud": { "javaScoreboard": false }, "container": { "shortcutHotbarSwap": true } })");
+    assert(partial.enabled == true);
+    assert(partial.uiStyle == UiStyle::Modern_1_20_5);
+    assert(partial.hud.javaScoreboard == false);
+    assert(partial.hud.javaOffhandSlot == true);
+    assert(partial.hud.javaStatusEffects == true);
+    assert(partial.hud.javaHotbar == false); // schema v1 -> v2 migration disables overlapping hotbar
+    assert(partial.container.shortcutsEnabled == true);
+    assert(partial.container.offhandSwapKeyVk == 0x46);
+    assert(partial.tab.maxRowsPerColumn == 20);
+    assert(partial.menu.replaceDeathScreen == true);
+    auto noDeath = JavaUIConfig::parseJson(R"({ "menu": { "replaceDeathScreen": false } })");
+    assert(noDeath.menu.replaceDeathScreen == false);
+    assert(JavaUIConfig::parseJson(noDeath.toJson()).menu.replaceDeathScreen == false);
+}
+
+void testThemeAndFormatting() {
+    auto const& modern  = getJavaPalette(UiStyle::Modern_1_20_5);
+    auto const& classic = getJavaPalette(UiStyle::Classic_1_20_4);
+    assert(!modern.drawDirtPattern);
+    assert(classic.drawDirtPattern);
+    assert(modern.btnHoverOutline.r > 0.99f && modern.btnHoverOutline.g > 0.99f && modern.btnHoverOutline.b > 0.99f);
+    // Java 1.14+ (incl. 1.20.4) keeps hovered button text white; only the classic face turns blue.
+    assert(classic.textHover.r > 0.99f && classic.textHover.g > 0.99f && classic.textHover.b > 0.99f);
+    assert(classic.btnFaceHover.b > classic.btnFaceHover.r);
+    // Java tooltip frame 0x50 alpha, in-game backdrop 0xC0 -> 0xD0
+    assert(std::abs(modern.tooltipBorderTop.a - 80.0f / 255.0f) < 0.001f);
+    assert(std::abs(modern.inGameBackdropTop.a - 192.0f / 255.0f) < 0.001f);
+
+    std::string formatted = "\xC2\xA7" "aHello \xC2\xA7" "6World\xC2\xA7" "r!";
+    assert(stripMcFormatting(formatted) == "Hello World!");
+    auto spans = parseMcFormattedText(formatted);
+    assert(spans.size() == 3);
+    assert(spans[0].text == "Hello ");
+    assert(spans[1].text == "World");
+    assert(spans[2].text == "!");
+}
+
+void testRakNetParsing() {
+    std::string host;
+    uint16_t    port = 0;
+    assert(parseHostPort("play.example.com:19135", host, port));
+    assert(host == "play.example.com" && port == 19135);
+    assert(parseHostPort("localhost", host, port));
+    assert(host == "localhost" && port == 19132);
+    assert(parseHostPort("[2400:8902:e001:300::1]:19133", host, port));
+    assert(host == "2400:8902:e001:300::1" && port == 19133);
+    assert(parseHostPort("[::1]", host, port));
+    assert(host == "::1" && port == 19132);
+
+    ServerPingResult res;
+    assert(RakNetPinger::parsePongPayload("MCPE;Survival Realm;712;1.26.60;12;50;123456;Welcome!;Survival", res));
+    assert(res.motdLine1 == "Survival Realm");
+    assert(res.motdLine2 == "Welcome!");
+    assert(res.onlinePlayers == 12 && res.maxPlayers == 50);
+
+    ServerPingResult escaped;
+    assert(RakNetPinger::parsePongPayload("MCPE;Sky\\;Network;712;1.26.60;42;100;999;Sub\\;Title;Survival", escaped));
+    assert(escaped.motdLine1 == "Sky;Network");
+    assert(escaped.motdLine2 == "Sub;Title");
+    assert(escaped.onlinePlayers == 42 && escaped.maxPlayers == 100);
+
+    assert(latencyToJavaBars(40, true) == 5);
+    assert(latencyToJavaBars(200, true) == 4);
+    assert(latencyToJavaBars(450, true) == 3);
+    assert(latencyToJavaBars(800, true) == 2);
+    assert(latencyToJavaBars(1200, true) == 1);
+    assert(latencyToJavaBars(40, false) == 0);
+}
+
+TabPlayerEntry makeTabPlayer(std::string name, std::string uuid) {
+    TabPlayerEntry e;
+    e.name    = std::move(name);
+    e.uuidKey = std::move(uuid);
+    return e;
+}
+
+void testTabListLayoutAndRender() {
+    MockRenderer    r;
+    TabListSnapshot snap;
+    snap.hasListObjective = true;
+    for (int i = 0; i < 25; ++i) {
+        auto p     = makeTabPlayer("Player" + std::to_string(i), "u" + std::to_string(i));
+        p.hasScore = true;
+        p.scoreVal = i * 5;
+        snap.players.push_back(p);
+    }
+    sortTabPlayers(snap.players);
+    TabModuleConfig cfg;
+    auto            lay = computeTabListLayout(snap, cfg, r, 640.0f, 360.0f);
+    // Java PlayerTabOverlay: 25 players -> 2 columns x 13 rows.
+    assert(lay.visibleCount == 25);
+    assert(lay.columns == 2);
+    assert(lay.rowsPerCol == 13);
+    // j = 48 ("Player10".."Player24"), p = " " + "120" = 24, q = 9 + j + p + 13 = 94.
+    assert(lay.maxNameW == 48.0f);
+    assert(lay.scoreColW == 24.0f);
+    assert(lay.colWidth == 94.0f);
+    // r = 640/2 - (94*2 + 5)/2 = 224, first row at y = 10.
+    assert(lay.gridX == 224.0f);
+    assert(lay.rowsY == 10.0f);
+    assert(lay.contentWidth == 193.0f);
+
+    renderJavaTabList(r, snap, cfg, UiStyle::Modern_1_20_5, 640.0f, 360.0f, 1.0);
+    // Box: (320 - 96 - 1, 9) .. (320 + 96 + 1, 10 + 13 * 9) at 0x80000000.
+    assert(r.hasFill(223.0f, 9.0f, 417.0f, 127.0f, 0.5f));
+    // Per-row 0x20FFFFFF fill, 8px tall; second column starts after q + 5px gap.
+    assert(r.hasFill(224.0f, 10.0f, 318.0f, 18.0f, 0.125f));
+    assert(r.hasFill(323.0f, 10.0f, 417.0f, 18.0f, 0.125f));
+    assert(r.hasFill(224.0f, 19.0f, 318.0f, 27.0f, 0.125f));
+    // Ping icon at columnX + q - 11 (right edge), tallest bar 8px from the row top.
+    assert(r.hasFill(307.0f + 8.0f, 10.0f, 308.0f + 8.0f, 18.0f, 1.0f));
+    // Score right-aligned to nameX + j + 1 + p = 233 + 48 + 1 + 24 = 306, i.e. left of the ping icon.
+    bool scoreFound = false;
+    for (size_t i = 0; i < r.texts.size(); ++i) {
+        if (r.texts[i] == "0" && std::abs(r.textRects[i].x1 - 306.0f) < 0.01f) scoreFound = true;
+    }
+    assert(scoreFound);
+    assert(r.clipDepth == 0);
+}
+
+void testTabListJavaRules() {
+    // PLAYER_COMPARATOR: spectators last, then name ignoring case; local player is not pinned first.
+    std::vector<TabPlayerEntry> ps{
+        makeTabPlayer("bob", "1"),
+        makeTabPlayer("Alice", "2"),
+        makeTabPlayer("carl", "3"),
+        makeTabPlayer("Dave", "4"),
+    };
+    ps[2].isSpectator = true;
+    ps[3].isLocal     = true;
+    sortTabPlayers(ps);
+    assert(ps[0].name == "Alice" && ps[1].name == "bob" && ps[2].name == "Dave" && ps[3].name == "carl");
+
+    // Formatting strip keeps UTF-8 continuation bytes (U+30A7 = E3 82 A7).
+    assert(stripTabFormatting("\xC2\xA7" "a" "\xE3\x82\xA7" "x") == "\xE3\x82\xA7" "x");
+    assert(stripTabFormatting("A\xC2\xA7" "lB\xC2\xA7") == "AB");
+
+    // Visibility: hidden alone in a local world without a list objective.
+    TabListSnapshot solo;
+    solo.players.push_back(makeTabPlayer("Me", "1"));
+    assert(!shouldShowTabList(solo));
+    solo.isRemoteServer = true;
+    assert(shouldShowTabList(solo));
+    solo.isRemoteServer   = false;
+    solo.hasListObjective = true;
+    assert(shouldShowTabList(solo));
+
+    // Header wrap breaks on spaces and carries formatting to the continuation line.
+    MockRenderer r;
+    auto         lines = wrapTabText("\xC2\xA7" "eaaaa bbbb cccc", 60.0f, r);
+    assert(lines.size() == 2);
+    assert(lines[0] == "\xC2\xA7" "eaaaa bbbb");
+    assert(lines[1] == "\xC2\xA7" "ecccc");
+
+    // Header pushes the grid down by lines * 9 + 1; footer sits 1px under the grid.
+    TabListSnapshot snap;
+    snap.isRemoteServer = true;
+    snap.header         = "Hello";
+    snap.footer         = "Bye";
+    snap.players.push_back(makeTabPlayer("A", "1"));
+    TabModuleConfig cfg;
+    auto            lay = computeTabListLayout(snap, cfg, r, 640.0f, 360.0f);
+    assert(lay.headerLines.size() == 1 && lay.footerLines.size() == 1);
+    assert(lay.headerY == 10.0f);
+    assert(lay.rowsY == 20.0f);
+    assert(lay.footerY == 30.0f);
+    assert(lay.scoreColW == 0.0f);
+
+    // Old configs with larger limits still load, clamped to Java's 20 rows x 4 columns.
+    auto cfgOld = JavaUIConfig::parseJson(R"({"tab":{"maxRowsPerColumn":30,"maxColumns":6}})");
+    assert(cfgOld.tab.maxRowsPerColumn == 20 && cfgOld.tab.maxColumns == 4);
+}
+void testHudGeometryAndRender() {
+    auto geo = computeJavaHudGeometry(640.0f, 360.0f, false);
+    assert(std::abs(geo.hotbar.width() - 182.0f) < 0.01f);
+    assert(std::abs(geo.hotbar.height() - 22.0f) < 0.01f);
+    assert(std::abs(geo.offhandSlot.width() - 29.0f) < 0.01f); // Java hotbar_offhand_left is 29x24
+    assert(std::abs(geo.offhandSlot.height() - 24.0f) < 0.01f);
+    assert(std::abs(geo.xpLevelY - (360.0f - 35.0f)) < 0.01f);
+    assert(std::abs(geo.xpBar.width() - 182.0f) < 0.01f);
+    assert(std::abs(geo.healthRow.y0 - (360.0f - 39.0f)) < 0.01f);
+    assert(std::abs(geo.armorRow.y0 - (360.0f - 49.0f)) < 0.01f);
+
+    assert(formatEffectDurationJava(20 * 65) == "1:05");
+    assert(formatEffectDurationJava(-1) == "**:**");
+    assert(isBeneficialMobEffect(1) == true);   // Speed
+    assert(isBeneficialMobEffect(19) == false); // Poison
+    assert(isBeneficialMobEffect(24) == false && isBeneficialMobEffect(25) == false); // Levitation, Fatal Poison
+    assert(isBeneficialMobEffect(26) == true && mobEffectShortGlyph(26) == "CN");     // Conduit Power
+
+    MockRenderer r;
+    HudSnapshot  snap;
+    snap.inWorld        = true;
+    snap.hasOffhandItem = true;
+    snap.health         = 15.0f;
+    snap.maxHealth      = 20.0f;
+    snap.absorption     = 4.0f;
+    snap.armor          = 12;
+    snap.hunger         = 17;
+    snap.isUnderwater   = true;
+    snap.air            = 180;
+    snap.maxAir         = 300;
+    snap.xpLevel        = 30;
+    snap.xpProgress     = 0.65f;
+    snap.heldItemName   = "\xC2\xA7" "bDiamond Sword";
+    snap.heldItemAlpha  = 1.0f;
+    snap.effects.push_back(HudEffectEntry{1, "Speed", 1, 400, true, false, mobEffectAccentColor(1)});
+    snap.effects.push_back(HudEffectEntry{19, "Poison", 0, 120, false, false, mobEffectAccentColor(19)});
+    snap.bossBars.push_back(HudBossBarEntry{"Ender Dragon", 0.72f, 0, 2});
+    snap.scoreboard.visible = true;
+    snap.scoreboard.title   = "\xC2\xA7" "eScore";
+    snap.scoreboard.entries.push_back(HudScoreEntry{"Alice", 42});
+
+    HudModuleConfig cfg;
+    cfg.javaHotbar       = true;
+    cfg.javaStatusBars   = true;
+    cfg.javaXpBar        = true;
+    cfg.javaHeldItemName = true;
+    renderJavaHud(r, snap, cfg, UiStyle::Modern_1_20_5, 640.0f, 360.0f, 2.0);
+    assert(r.fillCount > 100);
+    assert(r.textCount > 5);
+    assert(r.clipDepth == 0);
+}
+
+void testTooltipLayoutAndRender() {
+    MockRenderer r;
+    auto         lines = splitHoverTextLines("\xC2\xA7" "bDiamond Pickaxe\n\xC2\xA7" "7Efficiency V\n\xC2\xA7" "7Unbreaking III");
+    assert(lines.size() == 3);
+
+    TooltipData td{lines, 620.0f, 100.0f}; // Near right edge -> should flip left
+    auto        lay = computeTooltipLayout(td, r, 640.0f, 360.0f);
+    assert(lay.valid);
+    assert(lay.box.x1 <= 636.0f);
+    assert(lay.box.x0 < 620.0f);
+
+    renderJavaTooltip(r, td, UiStyle::Modern_1_20_5, 640.0f, 360.0f);
+    assert(r.fillCount > 10);
+    assert(r.textCount == 3);
+}
+
+void testJavaScreenRules() {
+    // Tooltip: single line -> 8px text block, background extends 3px; positioned at (mouse + 12, mouse - 12).
+    MockRenderer r;
+    TooltipData  one{{"Stone"}, 100.0f, 100.0f};
+    auto         lay = computeTooltipLayout(one, r, 640.0f, 360.0f);
+    assert(lay.valid);
+    assert(lay.box.x0 == 109.0f && lay.box.y0 == 85.0f);
+    assert(lay.box.width() == 36.0f && lay.box.height() == 14.0f);
+    TooltipData three{{"A", "B", "C"}, 100.0f, 100.0f};
+    assert(computeTooltipLayout(three, r, 640.0f, 360.0f).box.height() == 36.0f);
+
+    // Java SelectWorldScreen date (FormatStyle.SHORT, en_US)
+    assert(WorldScanner::formatJavaShortDateTime(0).empty());
+    std::string const stamp = WorldScanner::formatJavaShortDateTime(1700000000, false);
+    {
+        std::string const ja = WorldScanner::formatJavaShortDateTime(1700000000, true); // 2023/11/1x
+        assert(ja.rfind("2023/11/", 0) == 0 && ja.find(':') != std::string::npos && ja.find("M") == std::string::npos);
+    }
+    assert(stamp.find(", ") != std::string::npos && (stamp.find("AM") != std::string::npos || stamp.find("PM") != std::string::npos));
+
+    // Server list: Edit replaces the selected entry; buttons play the click sound.
+    JavaUIConfig cfg = JavaUIConfig::defaults();
+    cfg.servers.clear();
+    cfg.servers.push_back(SavedServer{"Old", "old.host", 19132, true, 0});
+    RakNetPinger  pinger;
+    int           clicks    = 0;
+    int           connects  = 0;
+    MenuCallbacks cbs;
+    cbs.onPlayClick     = [&]() { ++clicks; };
+    cbs.onConnectServer = [&](SavedServer const&) { ++connects; };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    PointerInput    ptr{320.0f, 180.0f};
+
+    router.openScreen(MenuScreenId::Servers);
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0);
+    router.onMouseDown(320.0f, 50.0f, 0, 1.0, ctx); // select row 0 (rows start at y = 36)
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 1.1);
+    router.onMouseDown(200.0f, 342.0f, 0, 2.0, ctx); // Edit (cx - 154, height - 28, 70x20)
+    assert(router.currentScreen() == MenuScreenId::AddServer);
+    assert(clicks == 1);
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 2.1);
+    for (int i = 0; i < 8; ++i) router.onKeyDown(0x08, false, 2.2, ctx); // clear "old.host"
+    for (char c : std::string("new.host:25565")) router.onCharInput(c);
+    router.onKeyDown(0x0D, false, 2.3, ctx);
+    assert(router.currentScreen() == MenuScreenId::Servers);
+    assert(cfg.servers.size() == 1 && cfg.servers[0].host == "new.host" && cfg.servers[0].port == 25565);
+    assert(cfg.servers[0].name == "Old");
+
+    // Direct Connection: "Join Server" stays disabled until the address parses.
+    router.openScreen(MenuScreenId::DirectConnect);
+    for (int i = 0; i < 32; ++i) router.onKeyDown(0x08, false, 2.9, ctx); // empty the remembered address
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 3.0);
+    router.onMouseDown(320.0f, 90.0f + 108.0f + 10.0f, 0, 3.1, ctx);
+    assert(connects == 0);
+    assert(r.clipDepth == 0);
+}
+void testOfficialJavaInventoryShortcuts() {
+    ContainerModuleConfig    cfg;
+    InventoryShortcutPlanner planner;
+    SlotRef                  invSlot{"inventory_items", 5};
+    SlotRef                  hotSlot{"hotbar_items", 2};
+
+    // 1-9 hotbar swap
+    auto a1 = planner.onKeyDown('3', false, false, invSlot, true, false, cfg);
+    assert(a1.kind == InventoryActionKind::SwapWithHotbar && a1.hotbarSlot == 2);
+
+    // Same hotbar slot should be a no-op
+    auto aSame = planner.onKeyDown('3', false, false, hotSlot, true, false, cfg);
+    assert(aSame.kind == InventoryActionKind::None);
+
+    // Creative grid / search results ("recipe_book") must never reach handleSwap / drop (client crash).
+    {
+        SlotRef const creative{"recipe_book", 4};
+        for (int vk : {'1', '5', '9', 'F', 'Q'}) {
+            assert(planner.onKeyDown(vk, false, false, creative, true, false, cfg).kind == InventoryActionKind::None);
+            assert(planner.onKeyDown(vk, true, false, creative, true, false, cfg).kind == InventoryActionKind::None);
+        }
+        InventoryShortcutPlanner clickPlanner;
+        (void)clickPlanner.onLeftClick(1.00, false, creative, true, true, cfg);
+        assert(clickPlanner.onLeftClick(1.10, false, creative, true, true, cfg).kind == InventoryActionKind::None);
+        assert(clickPlanner.onLeftClick(1.20, true, creative, true, true, cfg).kind == InventoryActionKind::None);
+        // Result slots: no swap (and the hotbar key must not fall through to drop).
+        SlotRef const result{"crafting_output_items", 0};
+        assert(planner.onKeyDown('2', false, false, result, true, false, cfg).kind == InventoryActionKind::None);
+        assert(planner.onKeyDown('F', false, false, result, true, false, cfg).kind == InventoryActionKind::None);
+        assert(isShortcutCollection("inventory_items") && isSwapTargetCollection("container_items"));
+        assert(!isShortcutCollection("recipe_book") && !isSwapTargetCollection("anvil_result_items"));
+    }
+
+    // F offhand swap
+    auto aF = planner.onKeyDown('F', false, false, invSlot, true, false, cfg);
+    assert(aF.kind == InventoryActionKind::SwapWithOffhand);
+
+    // Q = drop 1, Ctrl+Q = drop stack
+    auto aQ  = planner.onKeyDown('Q', false, false, invSlot, true, false, cfg);
+    auto aCQ = planner.onKeyDown('Q', true, false, invSlot, true, false, cfg);
+    assert(aQ.kind == InventoryActionKind::DropOne);
+    assert(aCQ.kind == InventoryActionKind::DropStack);
+
+    // No drop if cursor already holds an item or slot is empty
+    assert(planner.onKeyDown('Q', false, false, invSlot, false, false, cfg).kind == InventoryActionKind::None);
+    assert(planner.onKeyDown('Q', false, false, invSlot, true, true, cfg).kind == InventoryActionKind::None);
+
+    // Double-click gather into cursor
+    auto c1 = planner.onLeftClick(1.00, false, invSlot, false, true, cfg);
+    assert(c1.kind == InventoryActionKind::None);
+    auto c2 = planner.onLeftClick(1.15, false, invSlot, false, true, cfg);
+    assert(c2.kind == InventoryActionKind::GatherToCursor);
+
+    // Shift + click while holding item on cursor -> bulk quick move matching items
+    auto bulk = planner.onLeftClick(2.00, true, invSlot, true, true, cfg);
+    assert(bulk.kind == InventoryActionKind::BulkQuickMoveSame);
+
+    // Custom Bedrock keybinds parsed from options.txt (Q=hotbar.5, F=hotbar.4, G=drop)
+    // keyboard_type_0_ must take precedence over keyboard_type_1_ even when type_1 appears later.
+    std::string const sampleOptions =
+        "keyboard_type_0_key.drop:71\n"
+        "keyboard_type_0_key.hotbar.1:49\n"
+        "keyboard_type_0_key.hotbar.2:50\n"
+        "keyboard_type_0_key.hotbar.3:51\n"
+        "keyboard_type_0_key.hotbar.4:70\n"
+        "keyboard_type_0_key.hotbar.5:81\n"
+        "keyboard_type_0_key.hotbar.6:82\n"
+        "keyboard_type_0_key.hotbar.7:90\n"
+        "keyboard_type_0_key.hotbar.8:67\n"
+        "keyboard_type_0_key.hotbar.9:57\n"
+        "keyboard_type_1_key.drop:81\n"
+        "keyboard_type_1_key.hotbar.5:53\n";
+
+    InventoryKeybinds customBinds = InventoryKeybinds::defaults();
+    assert(parseOptionsTxtKeybindsText(sampleOptions, customBinds));
+    assert(customBinds.dropVk == 'G');
+    assert(customBinds.hotbarVks[3] == 'F');
+    assert(customBinds.hotbarVks[4] == 'Q');
+    assert(customBinds.hotbarVks[5] == 'R');
+    assert(customBinds.hotbarVks[6] == 'Z');
+    assert(customBinds.hotbarVks[7] == 'C');
+
+    // Q must swap with hotbar slot 5 (index 4) and NEVER drop!
+    auto qSwap = planner.onKeyDown('Q', false, false, invSlot, true, false, cfg, customBinds);
+    assert(qSwap.kind == InventoryActionKind::SwapWithHotbar && qSwap.hotbarSlot == 4);
+
+    // F collides with hotbar slot 4 (index 3) -> hotbar swap wins over default offhand 'F'
+    auto fSwap = planner.onKeyDown('F', false, false, invSlot, true, false, cfg, customBinds);
+    assert(fSwap.kind == InventoryActionKind::SwapWithHotbar && fSwap.hotbarSlot == 3);
+
+    // R / Z / C swap with hotbar slots 6 / 7 / 8
+    assert(planner.onKeyDown('R', false, false, invSlot, true, false, cfg, customBinds).hotbarSlot == 5);
+    assert(planner.onKeyDown('Z', false, false, invSlot, true, false, cfg, customBinds).hotbarSlot == 6);
+    assert(planner.onKeyDown('C', false, false, invSlot, true, false, cfg, customBinds).hotbarSlot == 7);
+
+    // G / Ctrl+G perform hover drop
+    assert(planner.onKeyDown('G', false, false, invSlot, true, false, cfg, customBinds).kind == InventoryActionKind::DropOne);
+    assert(planner.onKeyDown('G', true, false, invSlot, true, false, cfg, customBinds).kind == InventoryActionKind::DropStack);
+
+    // Even when shortcutHotbarSwap is disabled, Q (bound to hotbar) must NOT fall through to drop
+    ContainerModuleConfig noHotbarCfg = cfg;
+    noHotbarCfg.shortcutHotbarSwap    = false;
+    assert(planner.onKeyDown('Q', false, false, invSlot, true, false, noHotbarCfg, customBinds).kind == InventoryActionKind::None);
+    assert(planner.onKeyDown('F', false, false, invSlot, true, false, noHotbarCfg, customBinds).kind == InventoryActionKind::None);
+
+    // Non-colliding offhand key (e.g. 'V') triggers offhand swap
+    customBinds.offhandVk = 'V';
+    assert(planner.onKeyDown('V', false, false, invSlot, true, false, cfg, customBinds).kind == InventoryActionKind::SwapWithOffhand);
+
+    // Unbound drop key (0) disables hover drop cleanly
+    InventoryKeybinds unboundDrop = InventoryKeybinds::defaults();
+    assert(parseOptionsTxtKeybindsText("keyboard_type_0_key.drop:0\n", unboundDrop));
+    assert(unboundDrop.dropVk == 0);
+    assert(planner.onKeyDown('Q', false, false, invSlot, true, false, cfg, unboundDrop).kind == InventoryActionKind::None);
+
+    // Disabled config returns None
+    cfg.shortcutsEnabled = false;
+    assert(planner.onKeyDown('1', false, false, invSlot, true, false, cfg).kind == InventoryActionKind::None);
+}
+
+void testMenuRouterScreensAndStyleSwitch() {
+    JavaUIConfig cfg = JavaUIConfig::defaults();
+    RakNetPinger pinger;
+    bool         configChanged = false;
+    MenuCallbacks cbs;
+    cbs.onConfigChanged = [&]() { configChanged = true; };
+
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    MockRenderer    r;
+    LiveMenuContext ctx;
+    PointerInput    ptr{320.0f, 180.0f};
+
+    std::vector<MenuScreenId> screens = {
+        MenuScreenId::Title,
+        MenuScreenId::Worlds,
+        MenuScreenId::Servers,
+        MenuScreenId::DirectConnect,
+        MenuScreenId::AddServer,
+        MenuScreenId::Pause,
+        MenuScreenId::OptionsHub,
+        MenuScreenId::OptionsCategory,
+        MenuScreenId::Loading,
+        MenuScreenId::Disconnect,
+    };
+
+    for (auto sid : screens) {
+        router.openScreen(sid);
+        router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0);
+        assert(r.clipDepth == 0);
+    }
+
+    // Java 1.20.5+ loading / connecting / saving screens are translucent (Java 1.21.11 GenericMessageScreen draws
+    // "Saving world" over the blurred world); the classic dirt style stays opaque.
+    assert(loadingScreenIsTranslucent(UiStyle::Modern_1_20_5, LoadingContextKind::World));
+    assert(loadingScreenIsTranslucent(UiStyle::Modern_1_20_5, LoadingContextKind::Server));
+    assert(loadingScreenIsTranslucent(UiStyle::Modern_1_20_5, LoadingContextKind::Saving));
+    assert(!loadingScreenIsTranslucent(UiStyle::Classic_1_20_4, LoadingContextKind::World));
+
+    // Switch style to Classic 1.20.4 and render Title & Options without errors
+    cfg.uiStyle = UiStyle::Classic_1_20_4;
+    router.syncJavaUISettingsFromConfig();
+    router.openScreen(MenuScreenId::OptionsHub);
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 2.0);
+    assert(r.clipDepth == 0);
+
+    // Interactive click navigation test: Title -> Singleplayer -> Esc -> Title -> Multiplayer -> Esc -> Title
+    bool refreshedWorlds  = false;
+    bool refreshedServers = false;
+    MenuCallbacks navCbs;
+    navCbs.onRefreshWorlds  = [&]() { refreshedWorlds = true; };
+    navCbs.onRefreshServers = [&]() { refreshedServers = true; };
+    MenuRouter nav(cfg, pinger, std::move(navCbs));
+    nav.openScreen(MenuScreenId::Title);
+    nav.render(r, 640.0f, 360.0f, {320.0f, 145.0f}, ctx, 3.0);
+    // Title baseY = max(logoY+68, floor(360*0.25)+48) = max(111, 138) = 138 -> Singleplayer y=[138,158], Multiplayer y=[162,182]
+    assert(nav.onMouseDown(320.0f, 148.0f, 0, 3.1, ctx));
+    assert(refreshedWorlds);
+    assert(nav.currentScreen() == MenuScreenId::Worlds);
+    assert(nav.onKeyDown(0x1B, false, 3.2, ctx)); // Esc back to Title
+    assert(nav.currentScreen() == MenuScreenId::Title);
+
+    nav.render(r, 640.0f, 360.0f, {320.0f, 172.0f}, ctx, 3.3);
+    assert(nav.onMouseDown(320.0f, 172.0f, 0, 3.4, ctx));
+    assert(refreshedServers);
+    assert(nav.currentScreen() == MenuScreenId::Servers);
+    assert(nav.onKeyDown(0x1B, false, 3.5, ctx)); // Esc back to Title
+    assert(nav.currentScreen() == MenuScreenId::Title);
+
+    // Java 26.x LevelLoadingScreen: "Loading terrain..." + 200x2 green bar on black + 70x70 chunk map.
+    // (Replaces the old "N%" check: the percentage text is the pre-26 design the user asked to drop.)
+    cfg.uiStyle = UiStyle::Modern_1_20_5;
+    {
+        auto findFill = [](MockRenderer const& m, float x0, float y0, float x1, float y1, uint32_t rgb) {
+            Color const want = Color::fromHex(rgb);
+            for (auto const& [rc, col] : m.fills) {
+                if (std::abs(rc.x0 - x0) < 0.01f && std::abs(rc.y0 - y0) < 0.01f && std::abs(rc.x1 - x1) < 0.01f
+                    && std::abs(rc.y1 - y1) < 0.01f && std::abs(col.r - want.r) < 0.01f && std::abs(col.g - want.g) < 0.01f
+                    && std::abs(col.b - want.b) < 0.01f) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        LiveMenuContext lctx;
+        lctx.loadingKind     = LoadingContextKind::World;
+        lctx.loadingProgress = 0.0f;
+        router.openScreen(MenuScreenId::Loading);
+
+        // 640x360: map 70x70 at (285,175); bar (220,161)-(420,163); title at y 149.
+        MockRenderer lr0;
+        router.render(lr0, 640.0f, 360.0f, ptr, lctx, 5.5);
+        bool sawTitle = false;
+        for (auto const& t : lr0.texts) {
+            if (t == "Loading terrain...") sawTitle = true;
+            assert(t.find('%') == std::string::npos);
+        }
+        assert(sawTitle);
+        assert(findFill(lr0, 220.0f, 161.0f, 420.0f, 163.0f, 0x000000));
+        assert(findFill(lr0, 285.0f, 175.0f, 355.0f, 245.0f, 0x000000));
+
+        MockRenderer lr50;
+        lctx.loadingProgress = 0.50f;
+        router.render(lr50, 640.0f, 360.0f, ptr, lctx, 99.0);
+        // Chunk cells (area / 4) inside the map, optionally of one colour; runs of cells are merged fills.
+        auto cellsOf = [](MockRenderer const& m, int rgb) {
+            int n = 0;
+            for (auto const& [rc, col] : m.fills) {
+                if (std::abs(rc.height() - 2.0f) > 0.01f || rc.x0 < 285.0f || rc.x1 > 355.0f || rc.y0 < 175.0f || rc.y1 > 245.0f) continue;
+                if (rgb >= 0) {
+                    Color const want = Color::fromHex(static_cast<uint32_t>(rgb));
+                    if (std::abs(col.r - want.r) > 0.01f || std::abs(col.g - want.g) > 0.01f || std::abs(col.b - want.b) > 0.01f) continue;
+                }
+                n += static_cast<int>(std::lround(rc.width() / 2.0f));
+            }
+            return n;
+        };
+        auto distinctColors = [](MockRenderer const& m) {
+            std::vector<uint32_t> seen;
+            for (auto const& [rc, col] : m.fills) {
+                if (std::abs(rc.height() - 2.0f) > 0.01f || rc.y0 < 175.0f || rc.y1 > 245.0f) continue;
+                uint32_t const k = (static_cast<uint32_t>(col.r * 255.0f + 0.5f) << 16) | (static_cast<uint32_t>(col.g * 255.0f + 0.5f) << 8)
+                                 | static_cast<uint32_t>(col.b * 255.0f + 0.5f);
+                if (std::find(seen.begin(), seen.end(), k) == seen.end()) seen.push_back(k);
+            }
+            return seen.size();
+        };
+        assert(cellsOf(lr0, -1) == 0);
+        assert(findFill(lr50, 220.0f, 161.0f, 320.0f, 163.0f, 0x00FF00));
+        // Halfway: a FULL core plus a frontier spread over many ChunkStatus colours.
+        assert(cellsOf(lr50, 0xFFFFFF) > 0 && cellsOf(lr50, -1) < 35 * 35);
+        assert(distinctColors(lr50) >= 8);
+
+        MockRenderer lr100;
+        lctx.loadingProgress = 1.0f;
+        router.render(lr100, 640.0f, 360.0f, ptr, lctx, 100.0);
+        assert(findFill(lr100, 220.0f, 161.0f, 420.0f, 163.0f, 0x00FF00));
+        assert(cellsOf(lr100, -1) == 35 * 35);        // the whole map is generated
+        assert(cellsOf(lr100, 0xFFFFFF) >= 19 * 19);  // rings 0..9 are FULL
+    }
+    {
+        MockRenderer    lr;
+        LiveMenuContext lctx;
+        lctx.loadingKind = LoadingContextKind::Saving;
+        router.openScreen(MenuScreenId::Loading);
+        router.render(lr, 640.0f, 360.0f, ptr, lctx, 1.0);
+        bool sawSaving = false;
+        for (auto const& t : lr.texts) {
+            if (t == "Saving world") sawSaving = true;
+        }
+        assert(sawSaving);
+    }
+    // Idle server should display "Pinging..." and Bedrock ServerLocator online status overrides raw UDP miss
+    {
+        JavaUIConfig scfg = JavaUIConfig::defaults();
+        scfg.servers.push_back(SavedServer{"Test Server", "play.example.com", 19132});
+        RakNetPinger spinger;
+        MenuRouter   srouter(scfg, spinger, MenuCallbacks{});
+        MockRenderer sr;
+        srouter.openScreen(MenuScreenId::Servers);
+        srouter.render(sr, 640.0f, 360.0f, ptr, ctx, 1.0);
+        bool sawPinging = false;
+        for (auto const& t : sr.texts) {
+            assert(t.find("Can't connect") == std::string::npos);
+            if (t == "Pinging...") sawPinging = true;
+        }
+        assert(sawPinging);
+
+        ServerPingResult br;
+        br.state         = ServerPingResult::State::Online;
+        br.latencyMs     = 50;
+        br.onlinePlayers = 3;
+        br.motdLine1     = "Test Server - PvP server";
+        spinger.setBedrockStatus("play.example.com", 19132, br);
+        auto got = spinger.getStatus("play.example.com", 19132);
+        assert(got.state == ServerPingResult::State::Online);
+        assert(got.motdLine1 == "Test Server - PvP server");
+        assert(got.onlinePlayers == 3);
+    }
+    // Java DisconnectedScreen after a failed join / kick.
+    {
+        auto failed = buildDisconnectText(DisconnectStage::Connecting, std::nullopt, "");
+        assert(failed.title == "Failed to connect to the server");
+        assert(failed.body == "Disconnected");
+        auto full = buildDisconnectText(DisconnectStage::Connecting, 25, "");
+        assert(full.body == "The server is full!");
+        auto kicked = buildDisconnectText(DisconnectStage::InGame, 55, "You were kicked: spam");
+        assert(kicked.title == "Connection Lost");
+        assert(kicked.body == "You were kicked: spam"); // the server's own text wins over the code
+        assert(disconnectReasonFallback(9999) == "Disconnected");
+
+        assert(disconnectMessageLocKey("%disconnectionScreen.serverFull") == "disconnectionScreen.serverFull");
+        assert(disconnectMessageLocKey("disconnectionScreen.notAllowed") == "disconnectionScreen.notAllowed");
+        assert(disconnectMessageLocKey("Server is restarting.").empty());
+        assert(disconnectMessageLocKey("Kicked").empty());
+        assert(disconnectMessageLocKey("").empty());
+
+        MockRenderer wr; // 6px per byte
+        auto wrapped = splitFormattedLines(wr, "aaa bbb ccc", 42.0f);
+        assert(wrapped.size() == 2 && wrapped[0] == "aaa bbb" && wrapped[1] == "ccc");
+        auto paras = splitFormattedLines(wr, "one\ntwo", 600.0f);
+        assert(paras.size() == 2 && paras[0] == "one" && paras[1] == "two");
+        auto colored = splitFormattedLines(wr, "\xC2\xA7" "caaa bbb", 24.0f); // "aaa" fits, "aaa bbb" does not
+        assert(colored.size() == 2);
+        assert(colored[1] == "\xC2\xA7" "cbbb"); // red carries onto the wrapped line, like Java
+        auto reset = splitFormattedLines(wr, "\xC2\xA7" "caaa" "\xC2\xA7" "r bbb", 24.0f);
+        assert(reset.size() == 2 && reset[1] == "bbb");
+
+        MockRenderer    dr;
+        LiveMenuContext dctx;
+        dctx.disconnectTitle = failed.title;
+        dctx.disconnectBody  = "first line\nsecond line";
+        router.openScreen(MenuScreenId::Disconnect);
+        router.render(dr, 640.0f, 360.0f, ptr, dctx, 1.0);
+        bool sawTitle = false, sawFirst = false, sawSecond = false, sawButton = false;
+        float firstY = -1.0f, secondY = -1.0f, titleY = -1.0f;
+        for (size_t i = 0; i < dr.texts.size(); ++i) {
+            if (dr.texts[i] == "Failed to connect to the server") { sawTitle = true; titleY = dr.textRects[i].y0; }
+            if (dr.texts[i] == "first line") { sawFirst = true; firstY = dr.textRects[i].y0; }
+            if (dr.texts[i] == "second line") { sawSecond = true; secondY = dr.textRects[i].y0; }
+            if (dr.texts[i] == "Back to Server List") sawButton = true;
+        }
+        assert(sawTitle && sawFirst && sawSecond && sawButton);
+        // Java 1.21.11 DisconnectedScreen layout: title + 20 (paddings 10 + 10) + two 9px lines + 12 + button 20,
+        // plus the outer paddings (10 top, 2 bottom): 91px centred in 360 -> top 134, title 144, lines 173 / 182.
+        assert(std::abs(titleY - 144.0f) < 0.01f);
+        assert(std::abs(firstY - 173.0f) < 0.01f && std::abs(secondY - 182.0f) < 0.01f);
+        assert(dr.clipDepth == 0);
+    }
+    {
+        // Localization: Bedrock language code -> UI language, Java's official translations, English fallback.
+        assert(uiLangFromCode("ja_JP") == UiLang::Ja);
+        assert(uiLangFromCode("zh_CN") == UiLang::ZhHans);
+        assert(uiLangFromCode("zh_TW") == UiLang::ZhHant && uiLangFromCode("zh_HK") == UiLang::ZhHant);
+        assert(uiLangFromCode("en_US") == UiLang::En && uiLangFromCode("") == UiLang::En);
+        assert(tr("menu.singleplayer", UiLang::Ja) == "シングルプレイ");
+        assert(tr("menu.singleplayer", UiLang::ZhHans) == "单人游戏");
+        assert(tr("menu.singleplayer", UiLang::ZhHant) == "單人遊戲");
+        assert(tr("no.such.key", UiLang::Ja) == "no.such.key");
+        for (auto const& it : buildDefaultSettingsList()) {
+            assert(tr(it.label, UiLang::Ja) != it.label); // every settings label has a translation
+            for (auto const& c : it.cycleLabels) assert(tr(c, UiLang::ZhHans) != c);
+        }
+
+        setUiLang(UiLang::Ja);
+        GameSettingItem container;
+        container.label   = "javaui.setting.container";
+        container.kind    = SettingControlKind::Toggle;
+        container.boolVal = true;
+        assert(container.displayLabel() == "Java版のコンテナと操作：オン");
+        GameSettingItem dist;
+        dist.id       = "render_distance";
+        dist.label    = "options.renderDistance";
+        dist.kind     = SettingControlKind::Slider;
+        dist.floatVal = 12.0f;
+        dist.step     = 1.0f;
+        dist.unit     = "options.chunks";
+        assert(dist.displayLabel() == "描画距離：12チャンク");
+        assert(buildDisconnectText(DisconnectStage::Connecting, std::nullopt, "").title == "サーバーへの接続に失敗しました");
+
+        JavaUIConfig lcfg = JavaUIConfig::defaults();
+        RakNetPinger lpinger;
+        MenuRouter   lrouter(lcfg, lpinger, MenuCallbacks{});
+        MockRenderer lr;
+        lrouter.openScreen(MenuScreenId::Title);
+        lrouter.render(lr, 640.0f, 360.0f, PointerInput{-1.0f, -1.0f}, LiveMenuContext{}, 1.0);
+        bool sawJa = false;
+        for (auto const& t : lr.texts) sawJa = sawJa || t == "シングルプレイ";
+        assert(sawJa);
+        // Java DeathScreen: title, Respawn / Title Screen, buttons inactive for the first second.
+        bool         respawned = false;
+        MenuCallbacks dcbs;
+        dcbs.onRespawn = [&]() { respawned = true; };
+        MenuRouter   drouter(lcfg, lpinger, std::move(dcbs));
+        MockRenderer dr;
+        LiveMenuContext dctx;
+        drouter.openScreen(MenuScreenId::Death);
+        dctx.deathElapsedSec = 0.2;
+        drouter.render(dr, 640.0f, 360.0f, PointerInput{-1.0f, -1.0f}, dctx, 1.0);
+        bool sawDeathTitle = false;
+        for (auto const& t : dr.texts) sawDeathTitle = sawDeathTitle || t == "死んでしまった！";
+        assert(sawDeathTitle);
+        float const respawnY = std::floor(360.0f / 4.0f) + 72.0f + 10.0f;
+        drouter.onMouseDown(320.0f, respawnY, 0, 1.0, dctx);
+        assert(!respawned); // not yet active
+        dctx.deathElapsedSec = 1.2;
+        drouter.render(dr, 640.0f, 360.0f, PointerInput{-1.0f, -1.0f}, dctx, 2.0);
+        drouter.onMouseDown(320.0f, respawnY, 0, 2.0, dctx);
+        assert(respawned);
+        assert(drouter.currentScreen() == MenuScreenId::Death);
+        drouter.onKeyDown(0x1B, false, 2.1, dctx); // Esc does not close it (Java shouldCloseOnEsc = false)
+        assert(drouter.currentScreen() == MenuScreenId::Death);
+
+        setUiLang(UiLang::En);
+        assert(container.displayLabel() == "Java Containers & Shortcuts: ON");
+        assert(dist.displayLabel() == "Render Distance: 12 chunks");
+
+        // Java AbstractWidget.renderScrollingString: a label wider than the button minus 2px insets is
+        // scissored to that area and slides left; a label that fits is centred with no scissor.
+        MockRenderer br;
+        Rect const   btn = Rect::xywh(10.0f, 20.0f, 150.0f, 20.0f);
+        setWidgetClockSec(0.0); // cos = 1 -> phase 1 -> offset = overflow (scrolled to the end)
+        drawJavaButton(br, UiStyle::Modern_1_20_5, btn, "Java Containers & Shortcuts: ON", false, true);
+        assert(br.clipPushes == 1 && br.clipDepth == 0);
+        assert(std::abs(br.clipRects[0].x0 - 12.0f) < 0.01f && std::abs(br.clipRects[0].x1 - 158.0f) < 0.01f);
+        float const overflow = 31.0f * 6.0f - 146.0f;          // 40px
+        assert(br.texts.size() == 1 && std::abs(br.textRects[0].x0 - (12.0f - overflow)) < 0.01f);
+        assert(std::abs(br.textRects[0].y0 - 26.0f) < 0.01f); // (20 + 40 - 9) / 2 + 1
+        setWidgetClockSec(std::max(overflow * 0.5, 3.0) * 0.5); // half period: cos = -1 -> phase 0 -> offset 0
+        MockRenderer br2;
+        drawJavaButton(br2, UiStyle::Modern_1_20_5, btn, "Java Containers & Shortcuts: ON", false, true);
+        assert(std::abs(br2.textRects[0].x0 - 12.0f) < 0.01f);
+        MockRenderer br3;
+        drawJavaButton(br3, UiStyle::Modern_1_20_5, btn, "Done", false, true);
+        assert(br3.clipPushes == 0 && br3.texts.size() == 1);
+        setWidgetClockSec(0.0);
+    }
+    (void)configChanged;
+}
+
+void testTextEditing() {
+    // UTF-8 boundaries: "新規ワールド" is 6 code points / 18 bytes.
+    std::string   name = "新規ワールド";
+    TextEditState st{name.size(), name.size()};
+    assert(textedit::codepointCount(name) == 6);
+    textedit::backspace(name, st, false);
+    assert(name == "新規ワール" && st.cursor == name.size());
+
+    // Ctrl+A then typing replaces everything.
+    textedit::selectAll(name, st);
+    assert(st.hasSelection() && textedit::selectedText(name, st) == "新規ワール");
+    textedit::insert(name, st, "abc", 32);
+    assert(name == "abc" && st.cursor == 3 && !st.hasSelection());
+
+    // Cursor in the middle; Shift+Left selects one code point; delete removes it.
+    std::string mixed = "aあb";
+    TextEditState m{mixed.size(), mixed.size()};
+    textedit::moveTo(mixed, m, textedit::prevBoundary(mixed, m.cursor), false); // before 'b'
+    textedit::moveTo(mixed, m, textedit::prevBoundary(mixed, m.cursor), true);  // select 'あ'
+    assert(textedit::selectedText(mixed, m) == "あ");
+    textedit::deleteForward(mixed, m, false);
+    assert(mixed == "ab" && m.cursor == 1);
+
+    // Word jumps and Ctrl+Backspace (Java EditBox#getWordPosition).
+    std::string words = "hello big world";
+    TextEditState w{words.size(), words.size()};
+    assert(textedit::prevWord(words, w.cursor) == 10);
+    assert(textedit::nextWord(words, 0) == 6);
+    textedit::backspace(words, w, true);
+    assert(words == "hello big ");
+
+    // Max length counts code points and keeps the cut on a boundary; controls are dropped.
+    std::string full = "1234567890123456789012345678901"; // 31
+    TextEditState f{full.size(), full.size()};
+    textedit::insert(full, f, "あい\n", 32);
+    assert(textedit::codepointCount(full) == 32 && full.back() != '\n');
+    assert(full.substr(31) == "あ");
+
+    // A stale cursor (text changed elsewhere) is clamped onto a boundary.
+    std::string shortText = "あ";
+    TextEditState s{2, 7};
+    textedit::clamp(shortText, s);
+    assert(s.cursor == 0 && s.anchor == 3);
+}
+
+
+// Clicks the centre of the first drawn text equal to `label` (button labels are drawn inside their button).
+bool clickLabel(MenuRouter& router, MockRenderer const& r, std::string_view label, LiveMenuContext const& ctx, double now) {
+    for (size_t i = 0; i < r.texts.size(); ++i) {
+        if (r.texts[i] != label) continue;
+        Rect const& rc = r.textRects[i];
+        router.onMouseDown((rc.x0 + rc.x1) * 0.5f, (rc.y0 + rc.y1) * 0.5f, 0, now, ctx);
+        return true;
+    }
+    return false;
+}
+
+void testFlatWorld() {
+    setUiLang(UiLang::En);
+    // Java PresetFlatWorldScreen.save() / fromString() round trip; layers stay bottom first.
+    FlatWorldSettings const def = defaultFlatSettings();
+    assert(flatToPresetString(def) == "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block;minecraft:plains");
+    assert(flatFromPresetString(flatToPresetString(def)) == def);
+
+    auto const& presets = flatPresets();
+    assert(presets.size() == 9);
+    assert(flatToPresetString(presets[1].settings)
+           == "minecraft:bedrock,230*minecraft:stone,5*minecraft:dirt,minecraft:grass_block;minecraft:windswept_hills");
+    assert(presets[2].settings.layers.back() == (FlatLayer{"minecraft:water", 90}));
+    for (auto const& p : presets) assert(flatFromPresetString(flatToPresetString(p.settings)) == p.settings);
+
+    // Parsing rules: no namespace -> minecraft, N clamped to >= 0, trailing commas dropped, bad biome keeps plains,
+    // any bad layer or no layers -> the default; the total height is capped at Java's 4064.
+    FlatWorldSettings a = flatFromPresetString("bedrock,3*stone,-4*dirt,;not a biome");
+    assert(a.layers.size() == 3 && a.layers[1] == (FlatLayer{"minecraft:stone", 3}) && a.layers[2].height == 0);
+    assert(a.biome == "minecraft:plains");
+    assert(flatFromPresetString("minecraft:Stone") == def);       // upper case is not an identifier
+    assert(flatFromPresetString("x*minecraft:stone") == def);     // bad count
+    assert(flatFromPresetString("") == def);
+    FlatWorldSettings big = flatFromPresetString("4000*stone,100*dirt,glass;minecraft:desert");
+    assert(big.layers.size() == 2 && big.layers[1].height == 64 && big.biome == "minecraft:desert");
+
+    // Bedrock FlatWorldLayers JSON (same shape as Bedrock's own level.dat).
+    assert(flatToBedrockJson(def)
+           == "{\"biome_id\":1,\"block_layers\":[{\"block_name\":\"minecraft:bedrock\",\"count\":1},"
+              "{\"block_name\":\"minecraft:dirt\",\"count\":2},{\"block_name\":\"minecraft:grass_block\",\"count\":1}],"
+              "\"encoding_version\":6,\"preset_id\":null,\"structure_options\":null,\"world_version\":\"version.post_1_18\"}");
+    std::string const snowy = flatToBedrockJson(presets[4].settings);
+    assert(snowy.find("\"biome_id\":12") != std::string::npos && snowy.find("minecraft:snow_layer") != std::string::npos);
+    assert(flatToBedrockJson(FlatWorldSettings{}).find("{\"block_name\":\"minecraft:air\",\"count\":1}") != std::string::npos);
+    assert(flatLayerNameKey("minecraft:water") == "item.minecraft.water_bucket");
+    assert(tr(flatLayerNameKey("minecraft:grass_block")) == "Grass Block");
+    assert(flatFallbackName("minecraft:red_sand") == "Red Sand");
+
+    // Router flow: Create New World > World > Superflat > Customize > Remove Layer (top) > Done > Create.
+    JavaUIConfig    cfg = JavaUIConfig::defaults();
+    RakNetPinger    pinger;
+    NewWorldOptions created;
+    bool            didCreate = false;
+    MenuCallbacks   cbs;
+    cbs.onCreateWorld = [&](NewWorldOptions const& o) {
+        created   = o;
+        didCreate = true;
+    };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    PointerInput    ptr{-1.0f, -1.0f};
+    auto frame = [&](MockRenderer& r) { router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0); assert(r.clipDepth == 0); };
+
+    router.openScreen(MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "World", ctx, 1.0)); }
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "World Type: Default", ctx, 1.0)); }
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Customize", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::FlatCustomize);
+    {
+        MockRenderer r;
+        frame(r);
+        bool top = false, bottom = false;
+        for (auto const& t : r.texts) {
+            top    = top || t == "Top - 1";
+            bottom = bottom || t == "Bottom - 1";
+        }
+        assert(top && bottom);
+        // Click the first layer row (Grass Block, top), then Remove Layer.
+        assert(clickLabel(router, r, "Grass Block", ctx, 1.0));
+    }
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Remove Layer", ctx, 1.0)); }
+    {
+        MockRenderer r;
+        frame(r);
+        bool sawGrass = false;
+        for (auto const& t : r.texts) sawGrass = sawGrass || t == "Grass Block";
+        assert(!sawGrass);
+        assert(clickLabel(router, r, "Done", ctx, 1.0));
+    }
+    assert(router.currentScreen() == MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Create New World", ctx, 1.0)); }
+    assert(didCreate && created.worldType == NewWorldType::Superflat);
+    assert(flatToPresetString(created.flat) == "minecraft:bedrock,2*minecraft:dirt;minecraft:plains");
+
+    // Presets: picking Desert fills the share box; Use Preset replaces the layers; Esc / Cancel keep them.
+    router.openScreen(MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); clickLabel(router, r, "World", ctx, 2.0); }
+    { MockRenderer r; frame(r); clickLabel(router, r, "World Type: Default", ctx, 2.0); }
+    { MockRenderer r; frame(r); clickLabel(router, r, "Customize", ctx, 2.0); }
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Presets", ctx, 2.0)); }
+    assert(router.currentScreen() == MenuScreenId::FlatPresets);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Desert", ctx, 2.0)); }
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Use Preset", ctx, 2.0)); }
+    assert(router.currentScreen() == MenuScreenId::FlatCustomize);
+    { MockRenderer r; frame(r); bool sand = false; for (auto const& t : r.texts) sand = sand || t == "Sand"; assert(sand); }
+    router.onKeyDown(0x1B, false, 2.0, ctx);
+    assert(router.currentScreen() == MenuScreenId::CreateWorld); // Esc = Cancel: Desert not applied
+    { MockRenderer r; frame(r); clickLabel(router, r, "Create New World", ctx, 2.0); }
+    assert(created.flat == defaultFlatSettings());
+}
+
+void testResourcePacks() {
+    setUiLang(UiLang::En);
+    // Bedrock's own global_resource_packs.json layout (tabs, blank lines, optional subpack).
+    std::string const bedrockFile =
+        "[\n\t\n\t{\n\t\t\"pack_id\" : \"7D01DA0E-b366-4caf-ace1-5a3448536c7f\",\n\t\t\"subpack\" : \"Night Sky\",\n"
+        "\t\t\"version\" : [ 1, 10, 1 ]\n\t},\n\t\n\t{\n\t\t\"pack_id\" : \"e0073324-4d8c-4b01-a874-6eff6f3ace48\",\n"
+        "\t\t\"version\" : [ 1, 0, 0 ]\n\t}\n]\n";
+    auto const refs = parseGlobalPacksJson(bedrockFile);
+    assert(refs.size() == 2);
+    assert((refs[0] == GlobalPackRef{"7d01da0e-b366-4caf-ace1-5a3448536c7f", {1, 10, 1}, "Night Sky"}));
+    assert((refs[1] == GlobalPackRef{"e0073324-4d8c-4b01-a874-6eff6f3ace48", {1, 0, 0}, ""}));
+    assert(parseGlobalPacksJson("[]").empty());
+    assert(parseGlobalPacksJson("not json").empty());
+    assert(parseGlobalPacksJson("[{\"version\":[1,0,0]}, {\"pack_id\":\"abc\",\"extra\":{\"a\":[1,true,null]}}]").size() == 1);
+
+    // Writing gives the same text Bedrock writes, and reads back; the fixed Default entry is never written.
+    PackInfo night{"7d01da0e-b366-4caf-ace1-5a3448536c7f", {1, 10, 1}, "Night Sky", "Night", "", "", false};
+    PackInfo other{"e0073324-4d8c-4b01-a874-6eff6f3ace48", {1, 0, 0}, "", "Other", "", "", false};
+    PackInfo def;
+    def.fixed = true;
+    std::string expected = bedrockFile;
+    expected.replace(expected.find("7D01DA0E"), 8, "7d01da0e"); // ids are written lower-case
+    assert(globalPacksToJson({night, other, def}) == expected);
+    assert(globalPacksToJson({def}) == "[]\n");
+    assert(parseGlobalPacksJson(globalPacksToJson({night, other})) == refs);
+
+    // World list info line (Java LevelSummary#createInfo after the game mode) from Bedrock level.dat values.
+    {
+        assert(WorldScanner::formatBedrockVersion({1, 26, 60, 5, 0}) == "1.26.60");
+        assert(WorldScanner::formatBedrockVersion({1, 26}).empty());
+        LocalWorldEntry e;
+        assert(WorldScanner::infoSuffix(e).empty());
+        e.commands = true;
+        e.version  = "1.26.60";
+        assert(WorldScanner::infoSuffix(e) == ", Commands, Version: 1.26.60");
+        e.experimental = true;
+        assert(WorldScanner::infoSuffix(e) == ", Commands, \xC2\xA7" "eExperimental\xC2\xA7" "r, Version: 1.26.60");
+    }
+
+    // Startup drop: Bedrock leaves out packs it did not know yet; JavaUI puts back the ones known now.
+    {
+        GlobalPackRef const ra{"aaaa", {1, 0, 0}, ""}, rb{"bbbb", {1, 10, 1}, "Sub"}, rc{"cccc", {2, 0, 0}, ""};
+        std::set<std::string> const known{"aaaa", "bbbb", "cccc"};
+        // All dropped -> all back, in the saved order with subpacks.
+        assert((restoreDroppedGlobalPacks({ra, rb, rc}, {}, known) == std::vector<GlobalPackRef>{ra, rb, rc}));
+        // Middle dropped -> put back in place.
+        assert((restoreDroppedGlobalPacks({ra, rb, rc}, {ra, rc}, known) == std::vector<GlobalPackRef>{ra, rb, rc}));
+        // A dropped pack that is still unknown (deleted) stays out; if none is known, nothing to do.
+        assert((restoreDroppedGlobalPacks({ra, rb, rc}, {ra}, {"aaaa", "cccc"}) == std::vector<GlobalPackRef>{ra, rc}));
+        assert(!restoreDroppedGlobalPacks({ra, rb}, {ra}, {"aaaa"}).has_value());
+        // Same list, reordered, or a pack added elsewhere: not a startup drop.
+        assert(!restoreDroppedGlobalPacks({ra, rb}, {ra, rb}, known).has_value());
+        assert(!restoreDroppedGlobalPacks({ra, rb, rc}, {rc, ra}, known).has_value());
+        assert(!restoreDroppedGlobalPacks({ra, rb, rc}, {ra, GlobalPackRef{"dddd", {1, 0, 0}, ""}}, known).has_value());
+        assert(!restoreDroppedGlobalPacks({}, {}, known).has_value());
+    }
+
+    // Java PackSelectionModel: select / unselect insert at the top of the other list; Default stays at the bottom.
+    PackInfo a{"aaaa", {1, 0, 0}, "", "Alpha", "first pack", "", false};
+    PackInfo b{"bbbb", {1, 0, 0}, "", "Beta", "§ecolour", "", false};
+    PackInfo c{"cccc", {2, 0, 0}, "", "Gamma", "", "", false};
+    PackSelection sel{{a, b}, {c, def}};
+    assert(!sel.canMoveDown(0) && !sel.canMoveUp(0)); // only Default below, which is fixed
+    assert(!sel.unselect(1));                          // Default cannot be removed
+    assert(sel.select(1));                             // Beta to the top of Selected
+    assert(sel.selected[0].uuid == "bbbb" && sel.selected[1].uuid == "cccc" && sel.selected[2].fixed);
+    assert(sel.canMoveDown(0) && sel.moveDown(0) && sel.selected[0].uuid == "cccc");
+    assert(!sel.canMoveDown(1));
+    assert(sel.unselect(0) && sel.available[0].uuid == "cccc" && sel.available[1].uuid == "aaaa");
+    assert(sel.activePacks().size() == 1 && sel.activePacks()[0].uuid == "bbbb");
+    assert(packMatchesSearch(a, "  ") && packMatchesSearch(a, "ALP") && packMatchesSearch(a, "first") && !packMatchesSearch(a, "beta"));
+    assert(packDisplayText("pack.name", "fallback") == "fallback" && packDisplayText("Real", "x") == "Real");
+
+    // Router: Options > Resource Packs... asks for the lists; selecting Alpha's icon and Done applies [Alpha, Gamma].
+    JavaUIConfig          cfg = JavaUIConfig::defaults();
+    RakNetPinger          pinger;
+    int                   requests = 0;
+    int                   applies  = 0;
+    std::vector<PackInfo> applied;
+    MenuCallbacks         cbs;
+    cbs.onRequestPacks = [&]() { ++requests; };
+    cbs.onApplyPacks   = [&](std::vector<PackInfo> const& p) {
+        ++applies;
+        applied = p;
+    };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    PointerInput    ptr{-1.0f, -1.0f};
+    auto frame = [&](MockRenderer& r) { router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0); assert(r.clipDepth == 0); };
+
+    router.openScreen(MenuScreenId::Title);
+    router.openScreen(MenuScreenId::OptionsHub);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Resource Packs...", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::ResourcePacks && requests == 1);
+    router.setPackLists(PackSelection{{a, b}, {c, def}});
+    {
+        MockRenderer r;
+        frame(r);
+        bool sawDefault = false, sawAvail = false, sawSel = false;
+        for (auto const& t : r.texts) {
+            sawDefault = sawDefault || t == "Default";
+            sawAvail   = sawAvail || t == "Available";
+            sawSel     = sawSel || t == "Selected";
+        }
+        assert(sawDefault && sawAvail && sawSel);
+    }
+    // 640 wide: Available spans x 105..305; its first pack icon is at (109, 53) after the 13px list title.
+    router.onMouseDown(120.0f, 60.0f, 0, 1.0, ctx);
+    {
+        MockRenderer r;
+        frame(r);
+        assert(clickLabel(router, r, "Done", ctx, 1.0));
+    }
+    assert(applies == 1 && applied.size() == 2 && applied[0].uuid == "aaaa" && applied[1].uuid == "cccc");
+    assert(router.currentScreen() == MenuScreenId::OptionsHub);
+
+    // Unchanged lists apply nothing (Esc commits like Done); a click beside the icon only selects the row.
+    { MockRenderer r; frame(r); clickLabel(router, r, "Resource Packs...", ctx, 2.0); }
+    router.setPackLists(PackSelection{{a, b}, {c, def}});
+    { MockRenderer r; frame(r); }
+    router.onMouseDown(200.0f, 60.0f, 0, 2.0, ctx);
+    router.onKeyDown(0x1B, false, 2.0, ctx);
+    assert(applies == 1 && router.currentScreen() == MenuScreenId::OptionsHub);
+
+    // Selected list: unselect (left half) moves Gamma back to Available.
+    { MockRenderer r; frame(r); clickLabel(router, r, "Resource Packs...", ctx, 3.0); }
+    router.setPackLists(PackSelection{{a, b}, {c, def}});
+    { MockRenderer r; frame(r); }
+    router.onMouseDown(339.0f + 4.0f, 60.0f, 0, 3.0, ctx);
+    router.onKeyDown(0x1B, false, 3.0, ctx);
+    assert(applies == 2 && applied.empty());
+
+    // In a world the screen opens too. Without live reload (no PackPriorityOverride) Java's header row says the
+    // change applies after leaving the world; with it, no notice.
+    ctx.inWorld = true;
+    router.openScreen(MenuScreenId::OptionsHub);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Resource Packs...", ctx, 4.0)); }
+    assert(router.currentScreen() == MenuScreenId::ResourcePacks && requests == 4);
+    auto sawNotice = [&]() {
+        MockRenderer r;
+        frame(r);
+        for (auto const& t : r.texts) {
+            if (t == "Changes apply after you leave the world") return true;
+        }
+        return false;
+    };
+    ctx.packLiveReload = false;
+    assert(sawNotice());
+    ctx.packLiveReload = true;
+    assert(!sawNotice());
+    ctx.inWorld = false;
+    ctx.packLiveReload = false;
+    assert(!sawNotice());
+}
+bool sawText(MockRenderer const& r, std::string_view text) {
+    for (auto const& t : r.texts) {
+        if (t == text) return true;
+    }
+    return false;
+}
+
+void testMoreTabAndConnectCancel() {
+    setUiLang(UiLang::En);
+    // Game rule table: Bedrock names match without case; a rule of another kind or unknown is not offered;
+    // the list follows Java's category order.
+    assert(findGameRuleSpec("KEEPINVENTORY") && findGameRuleSpec("keepinventory")->labelKey == "gamerule.keepInventory");
+    assert(!findGameRuleSpec("codebuilder") && !findGameRuleSpec("locatorbar"));
+    GameRuleValue const keep{"keepinventory", GameRuleKind::Bool, false, 0};
+    GameRuleValue const tick{"randomtickspeed", GameRuleKind::Int, false, 1};
+    GameRuleValue const pvp{"pvp", GameRuleKind::Bool, true, 0};
+    GameRuleValue const edu{"codebuilder", GameRuleKind::Bool, false, 0};
+    GameRuleValue const wrongKind{"falldamage", GameRuleKind::Int, false, 1};
+    auto const shown = displayableGameRules({tick, edu, pvp, wrongKind, keep});
+    assert(shown.size() == 3 && shown[0].name == "keepinventory" && shown[1].name == "pvp" && shown[2].name == "randomtickspeed");
+    GameRuleSpec const& tickSpec  = *findGameRuleSpec("randomTickSpeed");
+    GameRuleSpec const& sleepSpec = *findGameRuleSpec("playersSleepingPercentage");
+    assert(parseGameRuleInt("3", tickSpec) == 3 && parseGameRuleInt("0", tickSpec) == 0);
+    assert(!parseGameRuleInt("", tickSpec) && !parseGameRuleInt("-1", tickSpec) && !parseGameRuleInt("3x", tickSpec));
+    assert(!parseGameRuleInt(" 3", tickSpec) && !parseGameRuleInt("99999999999", tickSpec) && !parseGameRuleInt("-", tickSpec));
+    assert(parseGameRuleInt("100", sleepSpec) == 100 && !parseGameRuleInt("101", sleepSpec));
+    GameRuleValue keepOn = keep;
+    keepOn.boolVal       = true;
+    assert((changedGameRules({keep, pvp}, {keepOn, pvp}) == std::vector<GameRuleValue>{keepOn}));
+    assert((applyGameRuleOverrides({keep, pvp}, {keepOn}) == std::vector<GameRuleValue>{keepOn, pvp}));
+
+    JavaUIConfig    cfg = JavaUIConfig::defaults();
+    RakNetPinger    pinger;
+    NewWorldOptions created;
+    int             ruleRequests = 0, dataRequests = 0, cancels = 0;
+    MenuCallbacks   cbs;
+    cbs.onCreateWorld      = [&](NewWorldOptions const& o) { created = o; };
+    cbs.onRequestGameRules = [&]() { ++ruleRequests; };
+    cbs.onRequestDataPacks = [&]() { ++dataRequests; };
+    cbs.onCancelJoin       = [&]() { ++cancels; };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    PointerInput    ptr{-1.0f, -1.0f};
+    auto frame = [&](MockRenderer& r) { router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0); assert(r.clipDepth == 0); };
+
+    // More tab: Game Rules, Data Packs, then Bedrock's own settings (Experiments is not offered).
+    router.openScreen(MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "More", ctx, 1.0)); }
+    {
+        MockRenderer r;
+        frame(r);
+        assert(sawText(r, "Game Rules") && sawText(r, "Data Packs") && sawText(r, "Bedrock World Settings...") && !sawText(r, "Experiments"));
+        assert(clickLabel(router, r, "Game Rules", ctx, 1.0));
+    }
+    assert(router.currentScreen() == MenuScreenId::GameRules && ruleRequests == 1);
+    router.setGameRuleDefaults({tick, edu, pvp, keep});
+    {
+        MockRenderer r;
+        frame(r);
+        assert(sawText(r, "Edit Game Rules") && sawText(r, "Player") && sawText(r, "World Updates"));
+        assert(sawText(r, "Keep inventory after death") && sawText(r, "Random tick speed rate") && !sawText(r, "codebuilder"));
+        assert(clickLabel(router, r, "OFF", ctx, 1.0)); // keepInventory (the first rule) -> ON
+    }
+    // Integer rule: invalid text turns the box red and disables Done; a valid value enables it again.
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "1", ctx, 1.0)); }
+    router.onKeyDown(0x08, false, 1.0, ctx);
+    router.onCharInput('x');
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Done", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::GameRules);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "x", ctx, 1.0)); }
+    router.onKeyDown(0x08, false, 1.0, ctx);
+    router.onCharInput('3');
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Done", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::CreateWorld);
+
+    // Cancel and Esc leave the rules as they were; reopening shows the kept values.
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Game Rules", ctx, 1.0)); }
+    router.setGameRuleDefaults({tick, edu, pvp, keep});
+    { MockRenderer r; frame(r); assert(!sawText(r, "OFF") && sawText(r, "3")); assert(clickLabel(router, r, "ON", ctx, 1.0)); }
+    router.onKeyDown(0x1B, false, 1.0, ctx);
+    assert(router.currentScreen() == MenuScreenId::CreateWorld && ruleRequests == 2);
+
+    // Data Packs: every behavior pack starts in Available; Alpha's icon selects it; Done keeps it.
+    PackInfo a{"aaaa", {1, 0, 0}, "", "Alpha", "first pack", "", false};
+    PackInfo b{"bbbb", {1, 0, 0}, "", "Beta", "", "", false};
+    PackInfo def;
+    def.fixed = true;
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Data Packs", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::DataPacks && dataRequests == 1);
+    router.setPackLists(PackSelection{{a, b}, {def}});
+    {
+        MockRenderer r;
+        frame(r);
+        assert(sawText(r, "Select Data Packs") && sawText(r, "Default") && !sawText(r, "Changes apply after you leave the world"));
+    }
+    router.onMouseDown(120.0f, 60.0f, 0, 1.0, ctx);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Done", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::CreateWorld);
+    // Reopened, the chosen pack is listed as selected again (Esc commits like Done).
+    { MockRenderer r; frame(r); clickLabel(router, r, "Data Packs", ctx, 1.0); }
+    router.setPackLists(PackSelection{{a, b}, {def}});
+    { MockRenderer r; frame(r); }
+    router.onKeyDown(0x1B, false, 1.0, ctx);
+    assert(router.currentScreen() == MenuScreenId::CreateWorld && dataRequests == 2);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Create New World", ctx, 1.0)); }
+    assert(created.gameRules.size() == 2);
+    assert(created.gameRules[0].name == "keepinventory" && created.gameRules[0].boolVal);
+    assert(created.gameRules[1].name == "randomtickspeed" && created.gameRules[1].intVal == 3);
+    assert(created.dataPacks.size() == 1 && created.dataPacks[0].uuid == "aaaa");
+
+    // Rules that could not be read: a notice, and Done stays disabled.
+    router.openScreen(MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); clickLabel(router, r, "More", ctx, 1.0); }
+    { MockRenderer r; frame(r); clickLabel(router, r, "Game Rules", ctx, 1.0); }
+    router.setGameRuleDefaults({});
+    {
+        MockRenderer r;
+        frame(r);
+        assert(sawText(r, "Game rules could not be read from Bedrock"));
+        clickLabel(router, r, "Done", ctx, 1.0);
+    }
+    assert(router.currentScreen() == MenuScreenId::GameRules);
+
+    // Each rule reserves four GUI pixels before the control (left edge 383 at width 640).
+    router.openScreen(MenuScreenId::CreateWorld);
+    { MockRenderer r; frame(r); clickLabel(router, r, "More", ctx, 1.0); }
+    { MockRenderer r; frame(r); clickLabel(router, r, "Game Rules", ctx, 1.0); }
+    router.setGameRuleDefaults({GameRuleValue{"tntExplosionDropDecay", GameRuleKind::Bool, false, 0}});
+    {
+        MockRenderer r;
+        frame(r);
+        int lines = 0;
+        for (size_t i = 0; i < r.texts.size(); ++i) {
+            if (r.textRects[i].x0 != 212.0f) continue;
+            assert(r.textRects[i].x1 <= 379.0f);
+            assert(r.textRects[i].x0 + r.measureText(r.texts[i], 1.0f) <= 379.0f);
+            ++lines;
+        }
+        assert(lines == 2);
+    }
+    router.openScreen(MenuScreenId::Disconnect);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Back to Server List", ctx, 1.0)); }
+    assert(router.currentScreen() == MenuScreenId::Servers);
+    router.openScreen(MenuScreenId::CreateWorld);
+    router.showCreateBusy(0.5);
+    { MockRenderer r; frame(r); assert(sawText(r, tr("javaui.createWorld.busy"))); }
+    { MockRenderer r; router.render(r, 640, 360, ptr, ctx, 4.0); assert(!sawText(r, tr("javaui.createWorld.busy"))); }
+
+    // Java ConnectScreen: Cancel (200x20) at height / 4 + 132 while joining a server; none for a local world or
+    // once the player is in the world.
+    router.openScreen(MenuScreenId::Loading);
+    ctx.loadingKind = LoadingContextKind::Server;
+    {
+        MockRenderer r;
+        frame(r);
+        bool found = false;
+        for (size_t i = 0; i < r.texts.size(); ++i) {
+            if (r.texts[i] != "Cancel") continue;
+            found = true;
+            assert(r.textRects[i].x0 >= 220.0f && r.textRects[i].x1 <= 420.0f && r.textRects[i].y0 >= 222.0f && r.textRects[i].y1 <= 242.0f);
+        }
+        assert(found);
+        assert(clickLabel(router, r, "Cancel", ctx, 1.0));
+    }
+    assert(cancels == 1);
+    ctx.inWorld = true;
+    { MockRenderer r; frame(r); assert(!sawText(r, "Cancel")); }
+    ctx.inWorld     = false;
+    ctx.loadingKind = LoadingContextKind::World;
+    { MockRenderer r; frame(r); assert(!sawText(r, "Cancel")); }
+}
+
+// Strict UTF-8 check: every byte belongs to one well-formed sequence, so no line was cut inside a character.
+bool isValidUtf8(std::string_view s) {
+    for (size_t i = 0; i < s.size();) {
+        unsigned char const c = static_cast<unsigned char>(s[i]);
+        size_t              n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        if (n == 0 || i + n > s.size()) return false;
+        for (size_t k = 1; k < n; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+void testLineWrapping() {
+    MockRenderer      wr; // 6px per byte: ASCII = 6px, a CJK character (3 bytes) = 18px, an emoji (4 bytes) = 24px
+    std::string const section = "\xC2\xA7";
+
+    // Drops the zero-width "§x" codes; with `breaks` also the space / newline a line break consumes.
+    auto strip = [&](std::string const& s, bool breaks) {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s.compare(i, section.size(), section) == 0 && i + section.size() < s.size()) {
+                i += section.size();
+            } else if (!breaks || (s[i] != ' ' && s[i] != '\n' && s[i] != '\r')) {
+                out.push_back(s[i]);
+            }
+        }
+        return out;
+    };
+    // Every line is well-formed UTF-8, fits, never ends with a "§" or a "§x" code cut off from its character,
+    // and the lines show the whole text.
+    auto checkLines = [&](std::vector<std::string> const& lines, std::string const& text, float maxWidth) {
+        std::string shown;
+        for (auto const& line : lines) {
+            assert(isValidUtf8(line));
+            assert(!line.empty());
+            assert(line.size() < 2 || line.compare(line.size() - 2, 2, section) != 0);
+            assert(line.size() < 3 || line.compare(line.size() - 3, 2, section) != 0);
+            assert(wr.measureText(strip(line, false), 1.0f) <= maxWidth);
+            shown += strip(line, true);
+        }
+        assert(shown == strip(text, true));
+    };
+
+    // The game rule label that overflowed its row: no spaces, so it is cut between characters.
+    std::string const label      = "TNT爆発時にブロックがドロップアイテムを落とさない可能性";
+    auto const        labelLines = splitFormattedLines(wr, label, 126.0f); // "TNT" + 6 CJK characters = 21 bytes
+    checkLines(labelLines, label, 126.0f);
+    assert(labelLines.size() == 4);
+    assert(labelLines[0] == "TNT爆発時にブロ" && labelLines[1] == "ックがドロップ");
+    assert(labelLines[2] == "アイテムを落と" && labelLines[3] == "さない可能性");
+
+    // A width that is not a multiple of the character width, and 4-byte characters.
+    std::string const cjk      = "あいうえおかきくけこさしすせそたちつてと"; // 20 characters = 360px
+    auto const        cjkLines = splitFormattedLines(wr, cjk, 100.0f);         // 5 characters (90px) fit, 6 (108px) do not
+    checkLines(cjkLines, cjk, 100.0f);
+    assert(cjkLines.size() == 4 && cjkLines[0] == "あいうえお" && cjkLines[3] == "たちつてと");
+    std::string const emoji      = "\xF0\x9F\x98\x80\xF0\x9F\x98\x81\xF0\x9F\x98\x82";
+    auto const        emojiLines = splitFormattedLines(wr, emoji, 42.0f); // one emoji (24px) fits, two do not
+    checkLines(emojiLines, emoji, 42.0f);
+    assert(emojiLines.size() == 3);
+
+    // Spaces still break first: before a long run, and the last piece keeps taking the words after it.
+    std::string const leadText = "x あいうえお";
+    auto const        lead     = splitFormattedLines(wr, leadText, 54.0f); // 9 bytes
+    checkLines(lead, leadText, 54.0f);
+    assert(lead.size() == 3 && lead[0] == "x" && lead[1] == "あいう" && lead[2] == "えお");
+    std::string const trailText = "あいうえお x";
+    auto const        trail     = splitFormattedLines(wr, trailText, 54.0f);
+    checkLines(trail, trailText, 54.0f);
+    assert(trail.size() == 2 && trail[0] == "あいう" && trail[1] == "えお x");
+    std::string const twoParas = "あいうえ\nかきくけ";
+    auto const        paras    = splitFormattedLines(wr, twoParas, 36.0f);
+    checkLines(paras, twoParas, 36.0f);
+    assert(paras.size() == 4 && paras[0] == "あい" && paras[1] == "うえ" && paras[2] == "かき" && paras[3] == "くけ");
+
+    // "§x" is zero width, stays with the character after it and carries onto every cut line, like Java.
+    std::string const styled      = section + "cあいう" + section + "lえお";
+    auto const        styledLines = splitFormattedLines(wr, styled, 36.0f);
+    checkLines(styledLines, styled, 36.0f);
+    assert(styledLines.size() == 3);
+    assert(styledLines[0] == section + "cあい");
+    assert(styledLines[1] == section + "cう" + section + "lえ");
+    assert(styledLines[2] == section + "c" + section + "lお");
+    auto const bound = splitFormattedLines(wr, "あい" + section + "lう", 36.0f); // "§l" fits on line 1 but belongs to う
+    assert(bound.size() == 2 && bound[0] == "あい" && bound[1] == section + "lう");
+
+    // English keeps breaking after spaces, exactly as before.
+    auto const english = splitFormattedLines(wr, "aaa bbb ccc", 42.0f);
+    assert(english.size() == 2 && english[0] == "aaa bbb" && english[1] == "ccc");
+    auto const red = splitFormattedLines(wr, section + "caaa bbb", 24.0f);
+    assert(red.size() == 2 && red[0] == section + "caaa" && red[1] == section + "cbbb");
+    assert(splitFormattedLines(wr, "a  b", 60.0f) == std::vector<std::string>{"a  b"});
+    auto const longWord = splitFormattedLines(wr, "aaaaaaaa", 24.0f); // no space at all: cut as well
+    assert(longWord.size() == 2 && longWord[0] == "aaaa" && longWord[1] == "aaaa");
+
+    // A single character wider than maxWidth still gets a line of its own: no infinite loop, nothing broken.
+    auto const huge = splitFormattedLines(wr, "あいう", 10.0f);
+    assert(huge.size() == 3 && huge[0] == "あ" && huge[1] == "い" && huge[2] == "う");
+    // A word that ends in a format code only ("§r") must not read past the end while being cut.
+    {
+        MockRenderer r;
+        auto const lines = splitFormattedLines(r, "あいう\xC2\xA7" "r", 20.0f);
+        assert(!lines.empty());
+    }
+}
+void testTitleSettingsIcons() {
+    setUiLang(UiLang::En);
+    // Title: the language and accessibility icons ask for their own page of Bedrock's settings, and Options'
+    // "Vanilla Settings..." for its entry page. Each hands the screen to Bedrock (vanilla bypass) and, once that
+    // page is left, the screen the button was on is reopened.
+    JavaUIConfig                     cfg = JavaUIConfig::defaults();
+    RakNetPinger                     pinger;
+    std::vector<VanillaSettingsPage> opened;
+    MenuCallbacks                    cbs;
+    cbs.onOpenVanillaSettings = [&](VanillaSettingsPage page) { opened.push_back(page); };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    MockRenderer    r;
+    LiveMenuContext ctx;
+    PointerInput    ptr{-1.0f, -1.0f};
+
+    // 640x360: l = h / 4 + 48 = 138; the Options / Quit row is at l + 84 = 222, the icons at (w / 2 - 124) and
+    // (w / 2 + 104), 20x20.
+    router.openScreen(MenuScreenId::Title);
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0);
+    assert(router.onMouseDown(206.0f, 232.0f, 0, 1.1, ctx));
+    assert((opened == std::vector<VanillaSettingsPage>{VanillaSettingsPage::Language}));
+    assert(router.isVanillaBypass() && router.currentScreen() == MenuScreenId::None && !router.isOpen());
+    // Back from Bedrock's page: JavaUI's title again.
+    router.setVanillaBypass(false);
+    assert(router.restoreScreenAfterBypass());
+    assert(router.currentScreen() == MenuScreenId::Title && !router.isVanillaBypass());
+
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 2.0);
+    assert(router.onMouseDown(434.0f, 232.0f, 0, 2.1, ctx));
+    assert((opened
+            == std::vector<VanillaSettingsPage>{VanillaSettingsPage::Language, VanillaSettingsPage::Accessibility}));
+    assert(router.isVanillaBypass());
+    router.setVanillaBypass(false);
+    assert(router.restoreScreenAfterBypass() && router.currentScreen() == MenuScreenId::Title);
+    // Without a hand-over there is nothing to restore.
+    assert(!router.restoreScreenAfterBypass() && router.currentScreen() == MenuScreenId::Title);
+
+    // Options > "Vanilla Settings...": Bedrock's settings entry, then back to the options screen.
+    router.openScreen(MenuScreenId::OptionsHub);
+    router.render(r, 640.0f, 360.0f, ptr, ctx, 3.0);
+    assert(clickLabel(router, r, "Vanilla Settings...", ctx, 3.1));
+    assert(opened.size() == 3 && opened.back() == VanillaSettingsPage::Default);
+    assert(router.isVanillaBypass());
+    router.setVanillaBypass(false);
+    assert(router.restoreScreenAfterBypass() && router.currentScreen() == MenuScreenId::OptionsHub);
+}
+
+
+void testReviewFixes() {
+    setUiLang(UiLang::En);
+    // config.json: a UTF-8 BOM is accepted; text that does not parse is reported (the caller keeps the file).
+    bool ok = false;
+    auto withBom = JavaUIConfig::parseJson("\xEF\xBB\xBF{\"enabled\": false}", &ok);
+    assert(ok && !withBom.enabled);
+    auto broken = JavaUIConfig::parseJson("{\"enabled\": false,,}", &ok);
+    assert(!ok && broken.enabled == JavaUIConfig::defaults().enabled);
+    JavaUIConfig::parseJson("{}", &ok);
+    assert(ok);
+
+    // global_resource_packs.json: deep nesting is rejected without recursing without bound; a BOM is accepted.
+    std::string deep = "[{\"pack_id\":\"a\",\"x\":" + std::string(5000, '[') + std::string(5000, ']') + "}]";
+    assert(parseGlobalPacksJson(deep).empty());
+    assert(parseGlobalPacksJson("\xEF\xBB\xBF[{\"pack_id\":\"abc\",\"version\":[1,0,0]}]").size() == 1);
+
+    JavaUIConfig  cfg = JavaUIConfig::defaults();
+    RakNetPinger  pinger;
+    int           launches = 0;
+    MenuCallbacks cbs;
+    cbs.onLaunchWorld = [&](LocalWorldEntry const&) { ++launches; };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    PointerInput    ptr{-1.0f, -1.0f};
+    auto frame = [&](MockRenderer& r) { router.render(r, 640.0f, 360.0f, ptr, ctx, 1.0); };
+
+    // World list: a search that hides the selected world clears the selection, so Play cannot start it.
+    std::vector<LocalWorldEntry> worlds(2);
+    worlds[0].levelId = "aaaa"; worlds[0].name = "Alpha";
+    worlds[1].levelId = "bbbb"; worlds[1].name = "Beta";
+    router.openScreen(MenuScreenId::Worlds);
+    router.setWorlds(worlds);
+    { MockRenderer r; frame(r); assert(clickLabel(router, r, "Alpha", ctx, 1.0)); }
+    for (char c : std::string("zzz")) {
+        MockRenderer r;
+        frame(r);
+        router.onMouseDown(320.0f, 31.0f, 0, 1.5, ctx); // the search box
+        router.onCharInput(c);
+    }
+    { MockRenderer r; frame(r); clickLabel(router, r, "Play Selected World", ctx, 2.0); }
+    assert(launches == 0);
+
+    // Disconnected screen: Esc goes where its button goes (the server list).
+    router.openScreen(MenuScreenId::Disconnect);
+    router.onKeyDown(0x1B, false, 3.0, ctx);
+    assert(router.currentScreen() == MenuScreenId::Servers);
+}
+
+} // namespace
+
+int main() {
+    testConfigDefaultsAndBackwardCompat();
+    testThemeAndFormatting();
+    testRakNetParsing();
+    testTabListLayoutAndRender();
+    testTabListJavaRules();
+    testHudGeometryAndRender();
+    testTooltipLayoutAndRender();
+    testJavaScreenRules();
+    testOfficialJavaInventoryShortcuts();
+    testMenuRouterScreensAndStyleSwitch();
+    testTextEditing();
+    testFlatWorld();
+    testResourcePacks();
+    testMoreTabAndConnectCancel();
+    testLineWrapping();
+    testTitleSettingsIcons();
+    testReviewFixes();
+    std::cout << "All JavaUI unit tests passed (17/17 suites)." << std::endl;
+    return 0;
+}

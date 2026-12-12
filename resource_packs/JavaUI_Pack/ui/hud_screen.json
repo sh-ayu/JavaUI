@@ -1,0 +1,106 @@
+{
+  "namespace": "hud",
+
+  // Note: Never touch chat_panel so JavaUI coexists cleanly with JavaChat & ChatHeads.
+
+  // Toggle vanilla survival vitals when JavaUI draws Java-positioned hearts/armor/hunger/bubbles.
+  "heart_rend": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_status",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "armor_rend": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_status",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "hunger_rend": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_status",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "bubbles_rend_0": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_status",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "bubbles_rend_1": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_status",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "exp_progress_bar_and_hotbar/xp_bar": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_xp",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "exp_progress_bar_and_hotbar/xp_level_number": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_xp",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "mob_effects_renderer": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_effects",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "boss_health_panel": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_bossbar",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  },
+
+  "sidebar": {
+    "bindings": [
+      {
+        "binding_name": "#javaui_show_vanilla_scoreboard",
+        "binding_name_override": "#visible",
+        "binding_condition": "always"
+      }
+    ]
+  }
+}

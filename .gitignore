@@ -1,0 +1,11 @@
+.xmake/
+build/
+bin/
+dist/
+*.user
+*.pdb
+*.log
+.vs/
+.vscode/
+.cache/
+compile_commands.json

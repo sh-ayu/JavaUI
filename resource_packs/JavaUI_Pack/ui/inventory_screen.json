@@ -1,0 +1,17 @@
+{
+  "namespace": "crafting",
+
+  // Java Edition classic survival inventory proportions (176x166 container panel)
+  // while keeping Bedrock's native 3D player model, slots, enchant glint, and recipe book intact.
+  "player_inventory": {
+    "size": [176, 166]
+  },
+
+  "inventory_panel": {
+    "size": [176, 166]
+  },
+
+  "recipe_book_layout_toggle": {
+    "offset": [0, 0]
+  }
+}

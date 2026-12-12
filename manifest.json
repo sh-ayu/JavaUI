@@ -1,0 +1,8 @@
+{
+    "name": "JavaUI",
+    "entry": "JavaUI.dll",
+    "version": "1.0.0",
+    "type": "native",
+    "platform": "client",
+    "description": "Java-style menus, world creation, HUD, player list and inventory controls for Minecraft Bedrock on Windows."
+}

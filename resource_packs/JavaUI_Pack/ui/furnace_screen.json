@@ -1,0 +1,8 @@
+{
+  "namespace": "furnace",
+
+  // Java Edition exact furnace / blast furnace / smoker container panel dimensions (176x166).
+  "furnace_panel": {
+    "size": [176, 166]
+  }
+}

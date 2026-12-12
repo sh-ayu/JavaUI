@@ -1,0 +1,17 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "JavaUI Companion Pack",
+    "description": "Bundled lightweight JSON-UI layer for JavaUI (dynamic HUD/tooltip/container bindings, zero Mojang assets).",
+    "uuid": "7e8a4f2c-1c9d-4b5a-9e3f-2a6b8c4d1e90",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "8f9b5e3d-2d0e-4c6b-8f4a-3b7c9d5e2f01",
+      "version": [1, 0, 0]
+    }
+  ]
+}

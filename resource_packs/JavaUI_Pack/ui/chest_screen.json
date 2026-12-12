@@ -1,0 +1,12 @@
+{
+  "namespace": "chest",
+
+  // Java Edition exact chest panel dimensions (176x168 small, 176x222 large).
+  "small_chest_panel": {
+    "size": [176, 168]
+  },
+
+  "large_chest_panel": {
+    "size": [176, 222]
+  }
+}
