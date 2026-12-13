@@ -8,7 +8,7 @@
 
 **対象環境**　Minecraft Bedrock 1.26.60.05 / Windows x64 / LeviLamina Client 26.60 系（ビルド時 26.60.10）
 
-**おすすめの併用Mod**　チャットも揃えるなら [JavaChat](https://github.com/sh-ayu/JavaChat)、プレイ中にリソースパックを反映したい場合は対応版の PackPriorityOverride（PPO）を使えます。どちらも別配布で、JavaUI単体でも動作します。
+**おすすめの併用Mod**　チャットも揃えるなら [JavaChat](https://github.com/sh-ayu/JavaChat)、ローカルワールドで「完了」を押したときにリソースパックを反映したい場合は [PackPriorityOverride](https://github.com/sh-ayu/PackPriorityOverride)（PPO）v0.3.0-beta.1 以降を使えます。どちらも別配布で、JavaUI単体でも動作します。
 
 ![ワールドに入るときの地形読み込み画面](assets/loading.png)
 
@@ -37,7 +37,7 @@
 
 - 「データパック」で選べるのは統合版のビヘイビアーパックです。Java版のデータパックは読み込めません。アドオンのリソース側は `resource_packs`、ビヘイビアー側は `behavior_packs` に導入してください。依存パックの動作はアドオンによって異なります。
 - 実験的な機能は統合版の作成画面で設定します。その画面に移るとJavaUIで入力した作成条件は引き継がれません。
-- リソースパックの変更は、PPOが即時反映を受け付けなかった場合も含め、ワールド退出後に反映します。確認するにはタイトルへ戻ってから入り直してください。
+- ワールドを出ずに反映するには、PPO を導入し、PPO の `config/config.json` で `hotReload.allowExternalRestack` と `hotReload.diagComposeTrace` を `true` にしてゲームを再起動します。この即時反映は実験機能で、ローカルワールド限定です。サーバー接続中や、PPO が無い・依頼を受け付けなかった場合は、ワールドに入り直すと反映されます。
 - MercuryUIを検出した場合、既定ではメニュー表示をそちらに任せます。HUDなどは個別に設定できます。
 - サーバー一覧や最近のワールド情報が設定ファイルに含まれる場合があります。不具合報告で共有する前に取り除いてください。
 

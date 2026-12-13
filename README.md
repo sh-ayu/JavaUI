@@ -8,7 +8,7 @@ JavaUI brings Java-style menus and inventory controls to Minecraft Bedrock on Wi
 
 **Target** — Minecraft Bedrock 1.26.60.05 on Windows x64 with LeviLamina Client 26.60.x. Built with 26.60.10.
 
-**Optional companions** — [JavaChat](https://github.com/sh-ayu/JavaChat) provides the chat interface. A compatible build of PackPriorityOverride (PPO) can reload resource packs during play. Both are distributed separately.
+**Optional companions** — [JavaChat](https://github.com/sh-ayu/JavaChat) provides the chat interface. [PackPriorityOverride](https://github.com/sh-ayu/PackPriorityOverride) (PPO) v0.3.0-beta.1 or later can apply resource pack changes in a local world when you press Done. Both are distributed separately.
 
 ![Terrain loading screen while entering a world](assets/loading.png)
 
@@ -37,7 +37,7 @@ Open JavaUI Settings in game or edit `mods/JavaUI/config/config.json` while Mine
 
 - **Data Packs** selects Bedrock behavior packs. Java Edition data packs are unsupported. Install the resource and behavior parts of an add-on under `resource_packs` and `behavior_packs` respectively. Dependency support varies by add-on.
 - Use Bedrock's creation screen for experiments. It starts with its own defaults and does not import your draft settings.
-- If PPO is absent or declines a live reload, leave the world and return to the title screen to apply resource pack changes. Re-enter to check the result.
+- To apply pack changes without leaving a local world, install PPO and set `hotReload.allowExternalRestack` and `hotReload.diagComposeTrace` to `true` in PPO's `config/config.json`, then restart the game. This live reload is experimental and limited to local worlds. On servers, or when PPO is absent or declines the request, leave the world and re-enter to apply the changes.
 - MercuryUI takes priority over menus by default when detected. Other modules remain configurable.
 - Your config may contain saved server addresses and recent world details. Remove them before sharing a bug report.
 
