@@ -1,5 +1,11 @@
 # JavaUI
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+
+- Fix `lip install`: depend on `github.com/LiteLDev/LeviLamina` with a version range instead of the removed `#client` variant / an exact version. No code changes; the DLL is the same as in v1.0.0.
+
 ## v1.0.0
 
 First release for Minecraft Bedrock 1.26.60.05 on Windows x64 with LeviLamina Client 26.60.x.
