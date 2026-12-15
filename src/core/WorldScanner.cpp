@@ -136,7 +136,7 @@ void probeLevelDat(std::filesystem::path const& levelDat, LocalWorldEntry& entry
     }
 }
 
-uint64_t quickDirectorySize(std::filesystem::path const& dir) noexcept {
+uint64_t quickDirectorySize(std::filesystem::path const& dir, std::stop_token stop) noexcept {
     uint64_t total = 0;
     try {
         std::error_code ec;
@@ -145,7 +145,7 @@ uint64_t quickDirectorySize(std::filesystem::path const& dir) noexcept {
                  std::filesystem::directory_options::skip_permission_denied,
                  ec
              )) {
-            if (ec) break;
+            if (ec || stop.stop_requested()) break;
             if (entry.is_regular_file(ec)) {
                 auto sz = entry.file_size(ec);
                 if (!ec) total += sz;
@@ -158,15 +158,16 @@ uint64_t quickDirectorySize(std::filesystem::path const& dir) noexcept {
 
 } // namespace
 
-std::vector<LocalWorldEntry> WorldScanner::scanDirectory(std::filesystem::path const& worldsRoot) {
+std::vector<LocalWorldEntry> WorldScanner::scanDirectory(std::filesystem::path const& worldsRoot, std::stop_token stop) {
     std::vector<LocalWorldEntry> result;
     std::error_code              ec;
-    if (!std::filesystem::exists(worldsRoot, ec) || !std::filesystem::is_directory(worldsRoot, ec)) {
+    if (stop.stop_requested() || !std::filesystem::exists(worldsRoot, ec) || !std::filesystem::is_directory(worldsRoot, ec)) {
         return result;
     }
 
     for (auto const& it : std::filesystem::directory_iterator(worldsRoot, ec)) {
         if (ec) break;
+        if (stop.stop_requested()) return {};
         if (!it.is_directory(ec)) continue;
         auto const& dir      = it.path();
         auto const  levelDat = dir / "level.dat";
@@ -198,7 +199,8 @@ std::vector<LocalWorldEntry> WorldScanner::scanDirectory(std::filesystem::path c
                 w.lastPlayedUnix = std::chrono::duration_cast<std::chrono::seconds>(sctp.time_since_epoch()).count();
             }
         }
-        w.sizeBytes = quickDirectorySize(dir);
+        w.sizeBytes = quickDirectorySize(dir, stop);
+        if (stop.stop_requested()) return {};
         result.push_back(std::move(w));
     }
 

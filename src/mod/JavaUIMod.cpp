@@ -1264,20 +1264,34 @@ void JavaUIMod::importExternalServersIfNeeded() {
 }
 
 void JavaUIMod::refreshWorldsAsync() {
-    if (mGameDataRoot.empty()) return;
-    auto const     worldsDir = mGameDataRoot / "minecraftWorlds";
-    uint64_t const gen       = mWorldScanGen.fetch_add(1, std::memory_order_acq_rel) + 1;
-    std::thread([this, worldsDir, gen]() {
-        try {
-            auto scanned = WorldScanner::scanDirectory(worldsDir);
-            if (mShutdown.load(std::memory_order_acquire) || mWorldScanGen.load(std::memory_order_acquire) != gen) {
-                return;
+    std::lock_guard guard(mScanMutex);
+    if (mShutdown.load() || mGameDataRoot.empty()) return;
+    // Coalesce refreshes without joining filesystem operations on the client tick.
+    if (!mScanWorker.joinable()) {
+        mScanWorker = std::jthread([this, dir = mGameDataRoot / "minecraftWorlds"](std::stop_token shutdown) {
+            for (;;) {
+                std::unique_lock lock(mScanMutex);
+                mScanWake.wait(lock, shutdown, [this] { return mScanPending; });
+                if (shutdown.stop_requested() || mShutdown.load()) return;
+                mScanPending = false;
+                auto cancel = mScanCancel.get_token();
+                lock.unlock();
+                try {
+                    auto worlds = WorldScanner::scanDirectory(dir, cancel);
+                    std::lock_guard uiLock(mMutex);
+                    if (!cancel.stop_requested() && !mShutdown.load() && mRouter) {
+                        mRouter->setWorlds(std::move(worlds));
+                    }
+                } catch (...) {
+                    // Retain the previous list and allow the next refresh to retry.
+                }
             }
-            std::lock_guard lock(mMutex);
-            if (mRouter) mRouter->setWorlds(std::move(scanned));
-        } catch (...) {
-        }
-    }).detach();
+        });
+    }
+    mScanCancel.request_stop();
+    mScanCancel = std::stop_source{};
+    mScanPending = true;
+    mScanWake.notify_one();
 }
 
 void JavaUIMod::refreshServersAsync() {
@@ -3180,6 +3194,7 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
 }
 
 bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
+    if (mHudTickInstalled || mGrabMouseInstalled || mClientUpdateInstalled) return false;
     mShutdown.store(false, std::memory_order_release);
     mAliveToken = std::make_shared<std::atomic<bool>>(true);
 
@@ -3300,15 +3315,18 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     ContainerBridge::instance().setGameDataRoot(mGameDataRoot);
     ContainerBridge::instance().install(initCfg.container);
 
-    bool hooksOk = true;
     try {
-        hooksOk = (JavaUIClientUpdateHook::hook() == 0) && hooksOk;
-        hooksOk = (JavaUIGrabMouseHook::hook() == 0) && hooksOk;
-        hooksOk = (JavaUIHudTickHook::hook() == 0) && hooksOk;
+        mClientUpdateInstalled = JavaUIClientUpdateHook::hook() == 0;
+        mGrabMouseInstalled    = mClientUpdateInstalled && JavaUIGrabMouseHook::hook() == 0;
+        mHudTickInstalled      = mGrabMouseInstalled && JavaUIHudTickHook::hook() == 0;
     } catch (...) {
-        hooksOk = false;
+        // Each successful installation was recorded before attempting the next hook.
     }
-    mHooksInstalled.store(hooksOk, std::memory_order_release);
+    if (!mClientUpdateInstalled || !mGrabMouseInstalled || !mHudTickInstalled) {
+        self.getLogger().error("JavaUI: required hook installation failed, rolling back.");
+        disable(self);
+        return false;
+    }
     // Optional: without it the Disconnect screen still appears, just with generic reason text.
     if (!mDisconnectHookInstalled.load(std::memory_order_acquire)) {
         bool ok = false;
@@ -4222,6 +4240,14 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
 
 bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
     mShutdown.store(true, std::memory_order_release);
+    {
+        std::lock_guard guard(mScanMutex);
+        mScanPending = false;
+        mScanCancel.request_stop();
+        mScanWorker.request_stop();
+    }
+    // The worker may need either mutex to exit.
+    if (mScanWorker.joinable()) mScanWorker.join();
     // Only after this session's startup check: before it the file may still be Bedrock's shortened startup copy.
     if (mPackRestoreSettled && !mGameDataRoot.empty()) PackBridge::syncSavedCopy(globalPacksPath(), savedPacksPath());
     if (mAliveToken) {
@@ -4285,14 +4311,17 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
         } catch (...) {
         }
     }
-    if (mHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
+    auto removeHook = [](bool& installed, auto unhook) {
+        if (!installed) return;
         try {
-            JavaUIHudTickHook::unhook();
-            JavaUIGrabMouseHook::unhook();
-            JavaUIClientUpdateHook::unhook();
+            if (unhook()) installed = false;
         } catch (...) {
+            // Still try to release the other hooks.
         }
-    }
+    };
+    removeHook(mHudTickInstalled, [] { return JavaUIHudTickHook::unhook(); });
+    removeHook(mGrabMouseInstalled, [] { return JavaUIGrabMouseHook::unhook(); });
+    removeHook(mClientUpdateInstalled, [] { return JavaUIClientUpdateHook::unhook(); });
 
     {
         std::lock_guard lock(mMutex);
@@ -4303,6 +4332,10 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
         mPendingActions.clear();
     }
 
+    if (mHudTickInstalled || mGrabMouseInstalled || mClientUpdateInstalled) {
+        self.getLogger().error("JavaUI: failed to remove required hooks.");
+        return false;
+    }
     self.getLogger().info("JavaUI disabled cleanly.");
     return true;
 }

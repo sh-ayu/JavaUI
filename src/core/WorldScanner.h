@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,7 @@ struct LocalWorldEntry {
 
 class WorldScanner {
 public:
-    static std::vector<LocalWorldEntry> scanDirectory(std::filesystem::path const& worldsRoot);
+    static std::vector<LocalWorldEntry> scanDirectory(std::filesystem::path const& worldsRoot, std::stop_token stop = {});
     static std::string                  gameModeLabel(GameModeKind mode, bool hardcore);
     // Java LevelSummary#createInfo after the game mode (Bedrock data): ", Commands", ", Experimental" (yellow),
     // ", Version: x.y.z", with section-sign colour codes; the caller draws it in 0x808080 after the mode.

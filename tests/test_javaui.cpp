@@ -23,6 +23,8 @@
 #include "ui/TooltipRenderer.h"
 
 #include <cassert>
+#include <chrono>
+#include <fstream>
 #include <cmath>
 #include <cstdio>
 #include <iostream>
@@ -1535,6 +1537,24 @@ void testReviewFixes() {
     assert(router.currentScreen() == MenuScreenId::Servers);
 }
 
+void testWorldScanCancellation() {
+    namespace fs = std::filesystem;
+    auto root = fs::temp_directory_path() /
+                ("javaui-scan-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    assert(fs::create_directory(root));
+    auto world = root / "sample";
+    fs::create_directories(world / "db");
+    std::ofstream(world / "level.dat", std::ios::binary) << "12345678";
+    std::ofstream(world / "levelname.txt") << "Sample";
+    std::ofstream(world / "db" / "data") << "abc";
+    std::stop_source cancel;
+    cancel.request_stop();
+    assert(WorldScanner::scanDirectory(root, cancel.get_token()).empty());
+    auto worlds = WorldScanner::scanDirectory(root);
+    assert(worlds.size() == 1 && worlds[0].name == "Sample" && worlds[0].sizeBytes == 17);
+    fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -1555,6 +1575,7 @@ int main() {
     testLineWrapping();
     testTitleSettingsIcons();
     testReviewFixes();
-    std::cout << "All JavaUI unit tests passed (17/17 suites)." << std::endl;
+    testWorldScanCancellation();
+    std::cout << "All JavaUI unit tests passed (18/18 suites)." << std::endl;
     return 0;
 }

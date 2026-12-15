@@ -8,6 +8,8 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
+#include <thread>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -178,7 +180,9 @@ private:
     bool                              mDeferredGlobalStack{false}; // client thread only
 
     std::atomic<bool>                 mShutdown{false};
-    std::atomic<bool>                 mHooksInstalled{false};
+    bool mClientUpdateInstalled{false};
+    bool mGrabMouseInstalled{false};
+    bool mHudTickInstalled{false};
     std::atomic<int>                  mInFlight{0};
     std::atomic<bool>                 mMercuryDetected{false};
     std::atomic<bool>                 mOverlayOpen{false};
@@ -195,7 +199,6 @@ private:
     std::atomic<float>                mLastClientW{0.0f};
     std::atomic<float>                mLastClientH{0.0f};
     std::atomic<HudScreenController*> mLastBoundHudCtrl{nullptr};
-    std::atomic<uint64_t>             mWorldScanGen{0};
 
     mutable std::mutex                mMutex;
     mutable std::mutex                mActionMutex;
@@ -329,6 +332,12 @@ private:
     ll::event::ListenerPtr            mMouseListener;
     ll::event::ListenerPtr            mJoinListener;
     ll::event::ListenerPtr            mExitListener;
+
+    std::mutex                  mScanMutex;
+    std::condition_variable_any mScanWake;
+    bool                        mScanPending{false};
+    std::stop_source            mScanCancel;
+    std::jthread                mScanWorker; // Destroy before the state it accesses.
 };
 
 } // namespace javaui::mod
