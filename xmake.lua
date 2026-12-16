@@ -57,7 +57,7 @@ target("JavaUI")
     add_rules("@levibuildscript/modpacker", {
         modName = "JavaUI",
         modFile = "JavaUI.dll",
-        modVersion = "1.0.0",
+        modVersion = "1.0.2",
         modPlatform = "client"
     })
     add_files("src/core/*.cpp", "src/ui/*.cpp", "src/mod/*.cpp")

@@ -59,7 +59,7 @@ def main():
             == f'https://raw.githubusercontent.com/{lip["id"].split("/", 1)[1]}/main/assets/icon.png',
             "Check repository and icon URL")
     require(variant["side"] == "client" and variant["platform"] == legacy["platform"] == "win-x64"
-            and variant["deps"] == legacy["dependencies"] == {"github.com/LiteLDev/LeviLamina#client": "26.60.*"},
+            and variant["deps"] == legacy["dependencies"] == {"github.com/LiteLDev/LeviLamina": ">=26.60.8 <26.61.0"},
             "Check dependencies")
     for item, key in ((variant, "id"), (legacy, "tooth")):
         asset = item["assets"][0]
