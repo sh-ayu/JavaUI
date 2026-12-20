@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+class ScreenController;
 class ContainerScreenController;
 
 namespace javaui::mod {
@@ -32,10 +33,8 @@ public:
     bool handleKeyDown(int vkCode, bool ctrlDown, bool shiftDown) noexcept;
     bool handleMouseLeftDown(double nowSec, bool shiftDown) noexcept;
 
-    // Called from AfterUIRenderEvent when a container screen is active.
-    std::optional<TooltipData> getCurrentTooltip(float cursorX, float cursorY) const;
+    TooltipAction getCurrentTooltip(ScreenController const* screen, TooltipData& out) const;
     bool                       isContainerOpen() const noexcept;
-    bool                       shouldShowVanillaTooltip() const noexcept;
     bool                       shouldShowVanillaCloseButton() const noexcept;
 
     // Hook callbacks invoked from LL_TYPE_INSTANCE_HOOK

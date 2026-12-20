@@ -51,6 +51,8 @@
 #include <mc/client/gui/ScreenSizeData.h>
 #include <mc/client/gui/VisibilityFlag.h>
 #include <mc/client/gui/controls/UIControl.h>
+#include <mc/client/gui/controls/UIPropertyBag.h>
+#include <mc/deps/json/Value.h>
 #include <mc/client/gui/controls/VisualTree.h>
 #include <mc/client/gui/oreui/Scene.h>
 #include <mc/client/gui/oreui/routing/Router.h>
@@ -58,6 +60,7 @@
 #include <mc/client/gui/screens/ScreenView.h>
 #include <mc/client/gui/screens/controllers/HudScreenController.h>
 #include <mc/client/gui/screens/interfaces/ISceneStack.h>
+#include <mc/client/gui/controls/renderers/HoverTextRenderer.h>
 #include <mc/client/renderer/screen/MinecraftUIRenderContext.h>
 #include <mc/client/world/NetworkWorldInfo.h>
 #include <mc/client/world/WorldSystem.h>
@@ -650,6 +653,10 @@ char const* screenIdName(ui::MenuScreenId id) noexcept {
     }
 }
 
+// Only the view currently rendering on this thread may claim a hover control.
+thread_local TooltipPass tooltipPass;
+thread_local ScreenController const* tooltipScreen = nullptr;
+
 struct ModHookGuard {
     ModHookGuard() noexcept { JavaUIMod::instance().enterHook(); }
     ~ModHookGuard() noexcept { JavaUIMod::instance().leaveHook(); }
@@ -696,6 +703,21 @@ LL_TYPE_INSTANCE_HOOK(
     ModHookGuard guard;
     JavaUIMod::instance().onHudControllerOpen(this);
     return origin();
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    JavaUIHoverTextHook,
+    ll::memory::HookPriority::Normal,
+    HoverTextRenderer,
+    &HoverTextRenderer::$render,
+    void,
+    MinecraftUIRenderContext& ctx,
+    IClientInstance& client,
+    UIControl& owner,
+    int layer
+) {
+    ModHookGuard guard;
+    if (!JavaUIMod::instance().renderContainerTooltip(ctx, owner)) origin(ctx, client, owner, layer);
 }
 
 // OreUI (Gameface) scenes are drawn by OreUI::Scene::render, outside the ScreenView render events, so the
@@ -1009,6 +1031,9 @@ bool JavaUIMod::load(ll::mod::NativeMod& self) noexcept {
         self.getLogger().warn("JavaUI: config.json could not be read; defaults are used and the file was kept as config.json.broken");
     }
 
+    // Keep the saved preference for when Classic returns.
+    mStoredStyle = mConfig.uiStyle;
+    mConfig.uiStyle = UiStyle::Modern_1_20_5;
     bool const mercuryPresent = (GetModuleHandleA("MercuryUI.dll") != nullptr);
     mMercuryDetected.store(mercuryPresent, std::memory_order_release);
 
@@ -3182,6 +3207,7 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     snapshot = mConfig;
                 }
                 // File I/O strictly outside mMutex
+                snapshot.uiStyle = mStoredStyle;
                 snapshot.saveToFile(mConfigPath);
                 ContainerBridge::instance().updateConfig(snapshot.container);
                 PackPinner::instance().setEnabled(snapshot.enabled && (snapshot.hud.enabled || snapshot.container.enabled));
@@ -3190,6 +3216,57 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
             }
         } catch (...) {
         }
+    }
+}
+
+bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl& owner) noexcept {
+    if (mShutdown.load(std::memory_order_acquire)) return false;
+    try {
+        if (!tooltipScreen || tooltipPass.context != &ctx) return false;
+        TooltipData tip;
+        auto action = tooltipPass.route(&ctx, &owner, ContainerBridge::instance().getCurrentTooltip(tooltipScreen, tip));
+        if (action == TooltipAction::Vanilla) return false;
+        UiStyle style{};
+        {
+            std::lock_guard lock(mMutex);
+            if (!mConfig.enabled) return false;
+            style = mConfig.uiStyle;
+        }
+        if (tooltipPass.owner == &owner) return true;
+        // An explicitly bound, different label belongs to a button/tab, not the hovered stack.
+        if (auto const& bag = owner.mPropertyBag.get()) {
+            auto const& props = bag->mJsonValue.get();
+            if (props.isMember("#hover_text")) {
+                auto label = props["#hover_text"].asString("");
+                if (!label.empty() && (tip.lines.empty() || !matchesTooltipTitle(label, tip.lines.front()))) return false;
+            }
+        }
+        if (action == TooltipAction::Hide) return true;
+        auto ci = ll::service::getClientInstance();
+        if (!ci) return false;
+        auto const clip = ctx.getFullClippingRectangle();
+        float const sw = clip._x1 - clip._x0, sh = clip._y1 - clip._y0;
+        if (!std::isfinite(sw) || !std::isfinite(sh) || sw < 64 || sh < 64) return false;
+        auto const ptr = getGuiCursorPos(sw, sh, mCachedHwnd, &mLastClientW, &mLastClientH);
+        tip.cursorX = ptr.x;
+        tip.cursorY = ptr.y;
+        // Finish Bedrock labels under their own alpha and clip before drawing the tooltip.
+        // Preserve the enclosing pass's single saved clip slot across our nested guard.
+        if (!ctx.mTextToDraw.get().empty()) ctx.flushText(0.016f, std::nullopt);
+        auto& saved = ctx.mSavedOriginalClippingRectangle.get();
+        struct RestoreSlot {
+            decltype(saved) slot;
+            std::optional<glm::vec4> previous;
+            ~RestoreSlot() { slot = previous; }
+        } restore{saved, saved};
+        saved.reset();
+        ClipRestoreGuard clipGuard(ctx);
+        NativeRenderer nr(ctx, &ci.value(), clip._x0, clip._y0);
+        if (!ui::renderJavaTooltip(nr, tip, style, sw, sh)) return false;
+        tooltipPass.owner = &owner;
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -3327,6 +3404,12 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
         disable(self);
         return false;
     }
+    try {
+        mTooltipHookInstalled.store(JavaUIHoverTextHook::hook() == 0);
+    } catch (...) {
+        mTooltipHookInstalled.store(false);
+    }
+    if (!mTooltipHookInstalled.load()) self.getLogger().warn("JavaUI: using vanilla hover text (hook unavailable).");
     // Optional: without it the Disconnect screen still appears, just with generic reason text.
     if (!mDisconnectHookInstalled.load(std::memory_order_acquire)) {
         bool ok = false;
@@ -3382,6 +3465,8 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     //    (b) Suppress vanilla start/pause/loading/disconnect while keeping 3D panorama!
     mBeforeRenderListener = bus.emplaceListener<ll::event::render::BeforeUIRenderEvent>(
         [this](ll::event::render::BeforeUIRenderEvent& ev) {
+            tooltipPass = {&ev.uiRenderContext()};
+            tooltipScreen = ev.screenView().mController.get();
             if (mShutdown.load(std::memory_order_acquire)) return;
             auto ciRef = ll::service::getClientInstance();
             if (!ciRef) return;
@@ -3565,9 +3650,11 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
         ll::event::EventPriority::High
     );
 
-    // 2. AfterUIRenderEvent (Lowest): HUD + Tab + Container Tooltips + 0ms Pause + Suppressible fallback
+    // 2. AfterUIRenderEvent (Lowest): HUD + Tab + 0ms Pause + Suppressible fallback
     mAfterRenderListener = bus.emplaceListener<ll::event::render::AfterUIRenderEvent>(
         [this](ll::event::render::AfterUIRenderEvent& ev) {
+            tooltipPass = {};
+            tooltipScreen = nullptr;
             if (mShutdown.load(std::memory_order_acquire)) return;
             auto ciRef = ll::service::getClientInstance();
             if (!ciRef) return;
@@ -3606,21 +3693,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                 mLastScreenW.store(sw, std::memory_order_relaxed);
                 mLastScreenH.store(sh, std::memory_order_relaxed);
 
-                // A. Container purple-gradient tooltip overlay
+                // HoverTextRenderer owns the tooltip pass. Never draw it again on HUD/overlay views.
                 if (isContainerScreenName(viewName) || ContainerBridge::instance().isContainerOpen()) {
                     mLastHudActive.store(false, std::memory_order_relaxed);
-                    auto const ptr = getGuiCursorPos(sw, sh, mCachedHwnd, &mLastClientW, &mLastClientH);
-                    if (auto tip = ContainerBridge::instance().getCurrentTooltip(ptr.x, ptr.y)) {
-                        UiStyle style{};
-                        {
-                            std::lock_guard lock(mMutex);
-                            style = mConfig.uiStyle;
-                        }
-                        ClipRestoreGuard clipGuard(uictx);
-                        NativeRenderer   nr(uictx, &ci, clip._x0, clip._y0);
-                        ui::renderJavaTooltip(nr, *tip, style, sw, sh);
-                        nr.flush();
-                    }
                     return;
                 }
 
@@ -4230,7 +4305,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     );
 
     self.getLogger().info(
-        "JavaUI v1.0.2 enabled (style={}, pack={}, mercury={}).",
+        "JavaUI v1.0.3 enabled (style={}, pack={}, mercury={}).",
         toString(initCfg.uiStyle),
         PackPinner::instance().statusSummary(),
         mMercuryDetected.load(std::memory_order_acquire) ? "deferred" : "none"
@@ -4284,6 +4359,9 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
     }
 
     mHideOreUIUntilSec.store(0.0, std::memory_order_release);
+    if (mTooltipHookInstalled.exchange(false)) {
+        try { JavaUIHoverTextHook::unhook(); } catch (...) {}
+    }
     if (mOreUIHookInstalled.exchange(false, std::memory_order_acq_rel)) {
         try {
             JavaUIOreUISceneRenderHook::unhook();

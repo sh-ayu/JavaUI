@@ -1,5 +1,11 @@
 # JavaUI
 
+## v1.0.3
+
+- Temporarily removed the UI Style selector. Menus use Modern while retaining saved Classic preferences.
+- Fixed missing inventory text and duplicate item tooltips in English.
+- Scoped item tooltips to the active container and kept their borders inside the screen edges.
+
 ## v1.0.2
 
 ### Fixed

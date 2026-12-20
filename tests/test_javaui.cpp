@@ -350,9 +350,36 @@ void testTooltipLayoutAndRender() {
     assert(lay.box.x1 <= 636.0f);
     assert(lay.box.x0 < 620.0f);
 
-    renderJavaTooltip(r, td, UiStyle::Modern_1_20_5, 640.0f, 360.0f);
+    assert(!renderJavaTooltip(r, {}, UiStyle::Modern_1_20_5, 640.0f, 360.0f));
+    assert(r.fillCount == 0 && r.textCount == 0);
+    assert(renderJavaTooltip(r, td, UiStyle::Modern_1_20_5, 640.0f, 360.0f));
     assert(r.fillCount > 10);
     assert(r.textCount == 3);
+
+    assert(matchesTooltipTitle("Ender Pearl\r\nDetails", "§fEnder Pearl"));
+    assert(matchesTooltipTitle("§bエンダーパール", "エンダーパール"));
+    assert(!matchesTooltipTitle("Equipment", "Ender Pearl"));
+    using A = TooltipAction;
+    assert(tooltipAction(false, true, true, true, true) == A::Vanilla);
+    assert(tooltipAction(true, false, true, false, true) == A::Vanilla);
+    assert(tooltipAction(true, true, false, true, true) == A::Vanilla);
+    assert(tooltipAction(true, true, true, true, false) == A::Hide);
+    assert(tooltipAction(true, true, true, false, false) == A::Vanilla);
+    assert(tooltipAction(true, true, true, false, true) == A::Draw);
+    int ctx{}, slot{}, button{};
+    TooltipPass pass{&ctx};
+    assert(pass.route(&ctx, &slot, A::Draw) == A::Draw);
+    pass.owner = &slot;
+    assert(pass.route(&ctx, &slot, A::Draw) == A::Hide);
+    assert(pass.route(&ctx, &button, A::Draw) == A::Vanilla);
+    assert(pass.route(&button, &slot, A::Draw) == A::Vanilla);
+    pass = {};
+    assert(pass.route(&ctx, &slot, A::Draw) == A::Vanilla);
+    for (float x : {0.f, 639.f}) for (float y : {0.f, 359.f}) {
+        auto edge = computeTooltipLayout({lines, x, y}, r, 640, 360);
+        assert(edge.valid && edge.box.x0 >= 1 && edge.box.y0 >= 1);
+        assert(edge.box.x1 <= 639 && edge.box.y1 <= 359);
+    }
 }
 
 void testJavaScreenRules() {
@@ -771,6 +798,7 @@ void testMenuRouterScreensAndStyleSwitch() {
         assert(tr("menu.singleplayer", UiLang::ZhHant) == "單人遊戲");
         assert(tr("no.such.key", UiLang::Ja) == "no.such.key");
         for (auto const& it : buildDefaultSettingsList()) {
+            assert(it.id != "javaui_style");
             assert(tr(it.label, UiLang::Ja) != it.label); // every settings label has a translation
             for (auto const& c : it.cycleLabels) assert(tr(c, UiLang::ZhHans) != c);
         }

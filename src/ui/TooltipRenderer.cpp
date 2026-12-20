@@ -5,7 +5,7 @@
 
 namespace javaui::ui {
 
-void renderJavaTooltip(
+bool renderJavaTooltip(
     IRenderer&         r,
     TooltipData const& data,
     UiStyle            style,
@@ -14,7 +14,7 @@ void renderJavaTooltip(
     float              textScale
 ) {
     TooltipLayout const lay = computeTooltipLayout(data, r, screenW, screenH, textScale);
-    if (!lay.valid) return;
+    if (!lay.valid) return false;
 
     auto const& pal = getJavaPalette(style);
     Rect const& b   = lay.box;
@@ -46,6 +46,7 @@ void renderJavaTooltip(
         y += lay.lineHeight;
         if (i == 0) y += lay.titleGap;
     }
+    return true;
 }
 
 } // namespace javaui::ui

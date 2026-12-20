@@ -98,8 +98,7 @@ std::vector<GameSettingItem> buildDefaultSettingsList() {
     addToggle("invert_y", "Controls", "options.invertMouse", false);
     addToggle("auto_jump", "Controls", "options.autoJump", false);
 
-    // JavaUI Settings (in-menu module toggles & 1.20.5+ / 1.20.4 style switcher)
-    addCycle("javaui_style", "JavaUI", "javaui.setting.style", 0, {"javaui.setting.style.modern", "javaui.setting.style.classic"});
+    // JavaUI module toggles
     addToggle("javaui_menu", "JavaUI", "javaui.setting.menu", true);
     addToggle("javaui_hud", "JavaUI", "javaui.setting.hud", true);
     addToggle("javaui_tab", "JavaUI", "javaui.setting.tab", true);

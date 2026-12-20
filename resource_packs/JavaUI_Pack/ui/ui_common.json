@@ -1,21 +1,6 @@
 {
   "namespace": "common",
 
-  // Dynamically hide vanilla container hover tooltip when JavaUI renders the Java purple-gradient tooltip.
-  "hover_text": {
-    "bindings": [
-      {
-        "binding_name": "#hover_text",
-        "binding_condition": "always"
-      },
-      {
-        "binding_name": "#javaui_show_vanilla_tooltip",
-        "binding_name_override": "#visible",
-        "binding_condition": "always"
-      }
-    ]
-  },
-
   // Compact Java-style close button visibility when JavaUI container layout is active.
   "close_button": {
     "bindings": [

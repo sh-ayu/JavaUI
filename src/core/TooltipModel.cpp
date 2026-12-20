@@ -23,6 +23,10 @@ std::vector<std::string> splitHoverTextLines(std::string_view hoverText) {
     return lines;
 }
 
+bool matchesTooltipTitle(std::string_view label, std::string_view title) {
+    return stripMcFormatting(label.substr(0, label.find_first_of("\r\n"))) == stripMcFormatting(title);
+}
+
 TooltipLayout computeTooltipLayout(
     TooltipData const& data,
     ui::IRenderer&     r,
@@ -58,8 +62,9 @@ TooltipLayout computeTooltipLayout(
 
     float const boxW = textW + lay.paddingX * 2.0f;
     float const boxH = textH + lay.paddingY * 2.0f;
-    x -= lay.paddingX;
-    y -= lay.paddingY;
+    // Reserve the outer one-pixel frame even when the cursor touches an edge.
+    x = std::clamp(x - lay.paddingX, 1.0f, std::max(1.0f, screenW - boxW - 1.0f));
+    y = std::clamp(y - lay.paddingY, 1.0f, std::max(1.0f, screenH - boxH - 1.0f));
     lay.box   = ui::Rect::xywh(x, y, boxW, boxH);
     lay.valid = true;
     return lay;

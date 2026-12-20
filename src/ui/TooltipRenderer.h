@@ -7,7 +7,7 @@
 namespace javaui::ui {
 
 // Renders authentic Minecraft: Java Edition purple-gradient tooltip (#100010 bg + #5000FF->#28007F border).
-void renderJavaTooltip(
+bool renderJavaTooltip(
     IRenderer&         r,
     TooltipData const& data,
     UiStyle            style,

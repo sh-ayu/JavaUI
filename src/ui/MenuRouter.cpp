@@ -114,8 +114,7 @@ void MenuRouter::setSettings(std::vector<GameSettingItem> settings) {
 
 void MenuRouter::syncJavaUISettingsFromConfig() {
     for (auto& it : mSettings) {
-        if (it.id == "javaui_style") it.cycleIndex = (mConfig.uiStyle == UiStyle::Classic_1_20_4) ? 1 : 0;
-        else if (it.id == "javaui_menu") it.boolVal = mConfig.menu.enabled;
+        if (it.id == "javaui_menu") it.boolVal = mConfig.menu.enabled;
         else if (it.id == "javaui_hud") it.boolVal = mConfig.hud.enabled;
         else if (it.id == "javaui_tab") it.boolVal = mConfig.tab.enabled;
         else if (it.id == "javaui_container") it.boolVal = mConfig.container.enabled;
@@ -130,9 +129,7 @@ void MenuRouter::syncJavaUISettingsFromConfig() {
 
 void MenuRouter::applyJavaUISettingToConfig(GameSettingItem const& it) {
     bool changed = true;
-    if (it.id == "javaui_style") {
-        mConfig.uiStyle = (it.cycleIndex == 1) ? UiStyle::Classic_1_20_4 : UiStyle::Modern_1_20_5;
-    } else if (it.id == "javaui_menu") {
+    if (it.id == "javaui_menu") {
         mConfig.menu.enabled = it.boolVal;
     } else if (it.id == "javaui_hud") {
         mConfig.hud.enabled = it.boolVal;

@@ -328,28 +328,21 @@ bool ContainerBridge::isContainerOpen() const noexcept {
     return mActiveController != nullptr;
 }
 
-bool ContainerBridge::shouldShowVanillaTooltip() const noexcept {
-    std::lock_guard lock(mMutex);
-    if (mShutdown.load(std::memory_order_acquire)) return true;
-    return !(mConfig.enabled && mConfig.javaTooltip);
-}
-
 bool ContainerBridge::shouldShowVanillaCloseButton() const noexcept {
     std::lock_guard lock(mMutex);
     if (mShutdown.load(std::memory_order_acquire)) return true;
     return !(mConfig.enabled && mConfig.javaLayoutPack);
 }
 
-std::optional<TooltipData> ContainerBridge::getCurrentTooltip(float cursorX, float cursorY) const {
+TooltipAction ContainerBridge::getCurrentTooltip(ScreenController const* screen, TooltipData& out) const {
     std::lock_guard lock(mMutex);
-    if (!mActiveController || !mConfig.enabled || !mConfig.javaTooltip) return std::nullopt;
-    if (!mHoveredSlot.valid() || mHasCursorItem || mHoveredTooltipLines.empty()) return std::nullopt;
-
-    TooltipData td;
-    td.lines   = mHoveredTooltipLines;
-    td.cursorX = cursorX;
-    td.cursorY = cursorY;
-    return td;
+    auto action = tooltipAction(
+        mConfig.enabled && mConfig.javaTooltip, screen && screen == mActiveController,
+        mHoveredSlot.valid(), mHasCursorItem, !mHoveredTooltipLines.empty()
+    );
+    if (action == TooltipAction::Draw) out.lines = mHoveredTooltipLines;
+    else if (action == TooltipAction::Hide && !mHoveredTooltipLines.empty()) out.lines.push_back(mHoveredTooltipLines.front());
+    return action;
 }
 
 void ContainerBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept {
@@ -367,13 +360,8 @@ void ContainerBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept
     }
     refreshKeybinds();
 
-    // Bind dynamic tooltip / close-button visibility onto the newly opened container controller.
+    // Bind dynamic close-button visibility onto the newly opened container controller.
     try {
-        ctrl->bindBool(
-            ::StringHash("#javaui_show_vanilla_tooltip"),
-            []() -> bool { return ContainerBridge::instance().shouldShowVanillaTooltip(); },
-            []() -> bool { return true; }
-        );
         ctrl->bindBool(
             ::StringHash("#javaui_show_vanilla_close_button"),
             []() -> bool { return ContainerBridge::instance().shouldShowVanillaCloseButton(); },
@@ -402,7 +390,12 @@ void ContainerBridge::onSlotHovered(ContainerScreenController* ctrl, std::string
     {
         std::lock_guard lock(mMutex);
         mActiveController = ctrl;
-        mHoveredSlot      = SlotRef{collection, index};
+        SlotRef next{collection, index};
+        if (!(mHoveredSlot == next)) {
+            mHasHoveredItem = false;
+            mHoveredTooltipLines.clear();
+        }
+        mHoveredSlot = std::move(next);
     }
     refreshHoveredTooltip(*ctrl);
 }
@@ -483,7 +476,7 @@ void ContainerBridge::refreshHoveredTooltip(ContainerScreenController& ctrl) noe
     }
 
     std::lock_guard lock(mMutex);
-    if (mActiveController == &ctrl) {
+    if (mActiveController == &ctrl && mHoveredSlot == hovered) {
         mHasCursorItem       = hasCursor;
         mHasHoveredItem      = hasHovered;
         mHoveredTooltipLines = std::move(lines);
@@ -498,6 +491,9 @@ void ContainerBridge::onControllerTick(ContainerScreenController* ctrl) noexcept
         std::lock_guard lock(mMutex);
         if (mActiveController != ctrl) {
             mActiveController = ctrl;
+            mHoveredSlot = {};
+            mHoveredTooltipLines.clear();
+            mHasCursorItem = mHasHoveredItem = false;
         }
         todo.swap(mPendingActions);
     }

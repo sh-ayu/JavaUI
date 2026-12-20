@@ -26,7 +26,7 @@ Open JavaUI Settings in game or edit `mods/JavaUI/config/config.json` while Mine
 
 | Feature | Controls and defaults |
 | --- | --- |
-| Menus | Modern (1.20.5+) by default, with a Classic option |
+| Menus | Modern (1.20.5+). Classic is temporarily unavailable. Saved preferences are preserved. |
 | World creation | Seed, difficulty, superflat layers, game rules and behavior packs |
 | Multiplayer | Server browser, latency, connection and disconnect screens. Hold Tab for the player list |
 | HUD | Boss bar, effects, scoreboard and offhand enabled. Hotbar, vitals, XP and held item name replacements start disabled |

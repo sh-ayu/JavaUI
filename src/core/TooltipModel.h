@@ -14,6 +14,29 @@ struct TooltipData {
     float                    cursorY = 0.0f;
 };
 
+enum class TooltipAction { Vanilla, Hide, Draw };
+
+// A slot with a carried stack intentionally has no tooltip. Unrelated controls
+// and disabled features always retain Bedrock's rendering.
+constexpr TooltipAction tooltipAction(bool enabled, bool sameController, bool slot, bool carried, bool hasLines) {
+    if (!enabled || !sameController || !slot) return TooltipAction::Vanilla;
+    if (carried) return TooltipAction::Hide;
+    return hasLines ? TooltipAction::Draw : TooltipAction::Vanilla;
+}
+
+bool matchesTooltipTitle(std::string_view label, std::string_view title);
+
+struct TooltipPass {
+    void const* context = nullptr;
+    void const* owner = nullptr;
+
+    TooltipAction route(void const* ctx, void const* control, TooltipAction action) const noexcept {
+        if (!context || context != ctx || !control) return TooltipAction::Vanilla;
+        if (owner) return owner == control ? TooltipAction::Hide : TooltipAction::Vanilla;
+        return action;
+    }
+};
+
 struct TooltipLayout {
     ui::Rect box;
     float    lineHeight   = 10.0f;

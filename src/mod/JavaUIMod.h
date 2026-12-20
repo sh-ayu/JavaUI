@@ -22,6 +22,7 @@
 
 class ClientInstance;
 class HudScreenController;
+class UIControl;
 class MinecraftUIRenderContext;
 
 namespace ll::mod {
@@ -37,6 +38,8 @@ public:
     bool load(ll::mod::NativeMod& self) noexcept;
     bool enable(ll::mod::NativeMod& self) noexcept;
     bool disable(ll::mod::NativeMod& self) noexcept;
+
+    bool renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl& owner) noexcept;
 
     // Hook callbacks
     void onClientUpdate(ClientInstance& client) noexcept;
@@ -203,6 +206,7 @@ private:
     mutable std::mutex                mMutex;
     mutable std::mutex                mActionMutex;
     JavaUIConfig                      mConfig;
+    UiStyle mStoredStyle = UiStyle::Modern_1_20_5;
     RakNetPinger                      mPinger;
     std::unique_ptr<ui::MenuRouter>   mRouter;
     HudCollector                      mHudCollector;
@@ -281,6 +285,7 @@ private:
     std::mutex                        mDisconnectPacketMutex; // network thread -> client thread hand-off
     std::optional<ReceivedDisconnect> mLastDisconnectPacket;
     std::atomic<bool>                 mDisconnectHookInstalled{false};
+    std::atomic<bool>                 mTooltipHookInstalled{false};
     std::atomic<bool>                 mOreUIHookInstalled{false};
     std::atomic<bool>                 mRouteHooksInstalled{false};
     std::atomic<bool>                 mRouteBlockingReady{false}; // _pushRoute and goBack hooks both installed
