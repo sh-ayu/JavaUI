@@ -164,6 +164,15 @@ public:
     bool onMouseWheel(float delta);
     bool onKeyDown(int vkCode, bool ctrlDown, double nowSec, LiveMenuContext const& ctx, bool shiftDown = false);
     bool onCharInput(char ch);
+    // Committed UTF-8 text from an input method (Android). Control characters are dropped.
+    bool onTextInput(std::string_view utf8);
+
+    // Touch screens (Android): a tap that misses every control goes to the nearest button within reach, and
+    // hints about keyboard shortcuts are hidden. Off by default (mouse behaviour is unchanged).
+    void setTouchMode(bool enabled) noexcept { mTouchMode = enabled; }
+    bool isTouchMode() const noexcept { return mTouchMode; }
+    // The focused text box at the last render (to raise the soft keyboard and keep the box above it).
+    std::optional<Rect> focusedFieldRect() const noexcept;
 
 private:
     struct ButtonHit {
@@ -210,6 +219,7 @@ private:
     void closeGameRules(bool apply); // Done (apply) / Cancel or Esc (discard), back to Create New World
     bool onPackRowClick(float x, float y);
 
+    ButtonHit const* nearestButton(float x, float y) const noexcept;
     void addButton(IRenderer& r, Rect const& rect, std::string_view label, PointerInput ptr, std::function<void()> onClick, bool enabled = true);
     void applySliderAtX(size_t settingIdx, Rect const& rect, float mouseX);
     void applyJavaUISettingToConfig(GameSettingItem const& item);
@@ -225,6 +235,7 @@ private:
     bool                         mVanillaBypass    = false;
     MenuScreenId                 mScreenBeforeBypass = MenuScreenId::None;
     bool                         mResumePending    = false;
+    bool                         mTouchMode        = false;
     double                       mLaunchTransitionUntilSec = 0.0;
 
     // Java DeathScreen.TitleConfirmScreen ("Are you sure you want to quit?") over the death screen.

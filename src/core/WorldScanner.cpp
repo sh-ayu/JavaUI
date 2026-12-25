@@ -263,7 +263,11 @@ std::string WorldScanner::formatJavaShortDateTime(int64_t unixSec, bool japanese
     if (unixSec <= 0) return {};
     std::time_t const t = static_cast<std::time_t>(unixSec);
     std::tm           tmv{};
+#ifdef _WIN32
     if (localtime_s(&tmv, &t) != 0) return {};
+#else
+    if (!localtime_r(&t, &tmv)) return {};
+#endif
     char buf[48];
     if (japanese) {
         // CLDR ja SHORT: "y/MM/dd H:mm"

@@ -166,6 +166,12 @@ void MenuRouter::renderWorlds(
         hasSel
     );
     addButton(r, Rect::xywh(cx + 4.0f, row1Y, 150.0f, 20.0f), tr("selectWorld.create"), ptr, [this]() {
+        if (mTouchMode && !mCallbacks.onCreateWorld && mCallbacks.onOpenVanillaCreateWorld) {
+            // No native world creation here (Android): Bedrock's own Create New World screen.
+            setVanillaBypass(true);
+            mCallbacks.onOpenVanillaCreateWorld();
+            return;
+        }
         openScreen(MenuScreenId::CreateWorld);
     });
 
@@ -194,7 +200,7 @@ void MenuRouter::renderWorlds(
         [this, selectedWorld]() {
             if (auto const* we = selectedWorld()) mWorldDeleteConfirm = *we;
         },
-        hasSel
+        hasSel && (!mTouchMode || mCallbacks.onDeleteWorld)
     );
     addButton(r, Rect::xywh(cx + 54.0f, row2Y, 100.0f, 20.0f), tr("gui.back"), ptr, [this]() {
         openScreen(mReturnScreen);

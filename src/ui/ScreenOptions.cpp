@@ -33,6 +33,24 @@ void MenuRouter::renderOptionsHub(
     float const colL = cx - 154.0f;
     float const colR = cx + 4.0f;
 
+    if (mTouchMode && !mCallbacks.onApplySetting) {
+        // Bedrock's options cannot be changed from here (Android): lead to its own settings pages instead of
+        // showing sliders that would do nothing.
+        auto vanillaPage = [&](Rect const& rect, std::string_view label, VanillaSettingsPage page) {
+            addButton(r, rect, label, ptr, [this, page]() {
+                setVanillaBypass(true);
+                if (mCallbacks.onOpenVanillaSettings) mCallbacks.onOpenVanillaSettings(page);
+            });
+        };
+        vanillaPage(Rect::xywh(colL, 61.0f, 150.0f, 20.0f), tr("javaui.options.vanilla"), VanillaSettingsPage::Default);
+        vanillaPage(Rect::xywh(colR, 61.0f, 150.0f, 20.0f), tr("options.language"), VanillaSettingsPage::Language);
+        vanillaPage(Rect::xywh(colL, 85.0f, 150.0f, 20.0f), tr("options.accessibility"), VanillaSettingsPage::Accessibility);
+        addButton(r, Rect::xywh(cx - 100.0f, h - 27.0f, 200.0f, 20.0f), tr("gui.done"), ptr, [this]() {
+            openScreen(mReturnScreen);
+        });
+        return;
+    }
+
     // Header row: FOV slider | Online... (here: JavaUI Settings, this mod's own options)
     float const row1Y = 29.0f;
     for (size_t i = 0; i < mSettings.size(); ++i) {

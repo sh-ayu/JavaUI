@@ -312,7 +312,40 @@ bool MenuRouter::onMouseDown(float x, float y, int button, double nowSec, LiveMe
         }
     }
 
+    // 6. Touch: a finger that landed in the gap next to a button still means that button.
+    if (mTouchMode) {
+        if (auto const* b = nearestButton(x, y)) {
+            auto const click = b->onClick; // the handler may rebuild mButtons
+            if (mCallbacks.onPlayClick) mCallbacks.onPlayClick();
+            if (click) click();
+        }
+    }
     return true;
+}
+
+MenuRouter::ButtonHit const* MenuRouter::nearestButton(float x, float y) const noexcept {
+    constexpr float  kReach = 8.0f; // GUI units beyond the button's edge
+    ButtonHit const* best   = nullptr;
+    float            bestD  = kReach * kReach;
+    for (auto const& b : mButtons) {
+        if (!b.enabled) continue;
+        float const dx = std::max({b.rect.x0 - x, 0.0f, x - b.rect.x1});
+        float const dy = std::max({b.rect.y0 - y, 0.0f, y - b.rect.y1});
+        float const d  = dx * dx + dy * dy;
+        if (d <= bestD) {
+            bestD = d;
+            best  = &b;
+        }
+    }
+    return best;
+}
+
+std::optional<Rect> MenuRouter::focusedFieldRect() const noexcept {
+    if (!isOpen() || mFocusedField == 0 || mHitScreen != mScreen) return std::nullopt;
+    for (auto const& e : mEdits) {
+        if (e.fieldId == mFocusedField) return e.rect;
+    }
+    return std::nullopt;
 }
 
 bool MenuRouter::onMouseMove(float x, float /*y*/, LiveMenuContext const& /*ctx*/) {
@@ -554,6 +587,21 @@ bool MenuRouter::onCharInput(char ch) {
     TextEditState* edit   = focusedEdit();
     if (!target || !edit) return true;
     textedit::insert(*target, *edit, std::string_view(&ch, 1), focusedMaxCodepoints());
+    return true;
+}
+
+bool MenuRouter::onTextInput(std::string_view utf8) {
+    if (!isOpen() || mFocusedField == 0) return false;
+    std::string*   target = focusedText();
+    TextEditState* edit   = focusedEdit();
+    if (!target || !edit) return true;
+    std::string clean;
+    clean.reserve(utf8.size());
+    for (char const ch : utf8) {
+        auto const c = static_cast<unsigned char>(ch);
+        if (c >= 0x20 && c != 0x7F) clean.push_back(ch);
+    }
+    if (!clean.empty()) textedit::insert(*target, *edit, clean, focusedMaxCodepoints());
     return true;
 }
 

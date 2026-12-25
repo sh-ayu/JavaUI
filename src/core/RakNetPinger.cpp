@@ -13,6 +13,14 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace javaui {
@@ -51,7 +59,46 @@ void writeBe64(uint8_t* dst, uint64_t v) noexcept {
     }
 }
 
+// The few places where Winsock and POSIX sockets differ.
 #ifdef _WIN32
+using SocketLen = int;
+
+void setNonBlocking(SOCKET sock) noexcept {
+    u_long on = 1;
+    ioctlsocket(sock, FIONBIO, &on);
+}
+// > 0 readable, 0 timed out, < 0 failed
+int waitReadable(SOCKET sock, int timeoutMs) noexcept {
+    fd_set readSet;
+    FD_ZERO(&readSet);
+    FD_SET(sock, &readSet);
+    timeval tv{};
+    tv.tv_sec  = static_cast<long>(timeoutMs / 1000);
+    tv.tv_usec = static_cast<long>((timeoutMs % 1000) * 1000);
+    return select(0, &readSet, nullptr, nullptr, &tv);
+}
+bool lastErrorIsTransient() noexcept {
+    int const err = WSAGetLastError();
+    return err == WSAEWOULDBLOCK || err == WSAEINTR || err == WSAECONNRESET;
+}
+#else
+using SOCKET    = int;
+using SocketLen = socklen_t;
+constexpr SOCKET INVALID_SOCKET = -1;
+
+void closesocket(SOCKET sock) noexcept { close(sock); }
+void setNonBlocking(SOCKET sock) noexcept { fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK); }
+// poll, not select: a game has far more than FD_SETSIZE descriptors open.
+int waitReadable(SOCKET sock, int timeoutMs) noexcept {
+    pollfd p{sock, POLLIN, 0};
+    int const n = poll(&p, 1, timeoutMs);
+    return n < 0 && errno == EINTR ? 0 : n;
+}
+bool lastErrorIsTransient() noexcept {
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNREFUSED;
+}
+#endif
+
 struct ResolvedEndpoint {
     sockaddr_storage addr{};
     int              addrLen{0};
@@ -82,8 +129,7 @@ bool tryPingEndpoint(
     SOCKET sock = socket(ep.family, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == INVALID_SOCKET) return false;
 
-    u_long nonBlocking = 1;
-    ioctlsocket(sock, FIONBIO, &nonBlocking);
+    setNonBlocking(sock);
 
     uint8_t packet[33]{};
     packet[0] = packetId; // 0x01 = ID_UNCONNECTED_PING, 0x02 = ID_UNCONNECTED_PING_OPEN_CONNECTIONS
@@ -96,14 +142,14 @@ bool tryPingEndpoint(
     writeBe64(packet + 25, 0x4A61766155493031ULL ^ static_cast<uint64_t>(nowMs));
 
     auto const t0   = std::chrono::steady_clock::now();
-    int const  sent = sendto(
+    int const  sent = static_cast<int>(sendto(
         sock,
         reinterpret_cast<char const*>(packet),
-        static_cast<int>(sizeof(packet)),
+        sizeof(packet),
         0,
         reinterpret_cast<sockaddr const*>(&ep.addr),
-        ep.addrLen
-    );
+        static_cast<SocketLen>(ep.addrLen)
+    ));
     if (sent != static_cast<int>(sizeof(packet))) {
         closesocket(sock);
         return false;
@@ -117,26 +163,18 @@ bool tryPingEndpoint(
         auto const remMs  = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
         auto const sliceMs = std::min<int64_t>(remMs, 60);
 
-        fd_set readSet;
-        FD_ZERO(&readSet);
-        FD_SET(sock, &readSet);
-        timeval tv{};
-        tv.tv_sec  = static_cast<long>(sliceMs / 1000);
-        tv.tv_usec = static_cast<long>((sliceMs % 1000) * 1000);
-
-        int const sel = select(0, &readSet, nullptr, nullptr, &tv);
+        int const sel = waitReadable(sock, static_cast<int>(sliceMs));
         if (sel == 0) continue;
         if (sel < 0) break;
 
         char             recvBuf[2048]{};
         sockaddr_storage from{};
-        int              fromLen = static_cast<int>(sizeof(from));
-        int const        n       = recvfrom(
-            sock, recvBuf, static_cast<int>(sizeof(recvBuf)), 0, reinterpret_cast<sockaddr*>(&from), &fromLen
+        SocketLen        fromLen = sizeof(from);
+        int const        n       = static_cast<int>(
+            recvfrom(sock, recvBuf, static_cast<int>(sizeof(recvBuf)), 0, reinterpret_cast<sockaddr*>(&from), &fromLen)
         );
         if (n <= 0) {
-            int const err = WSAGetLastError();
-            if (err == WSAEWOULDBLOCK || err == WSAEINTR || err == WSAECONNRESET) continue;
+            if (lastErrorIsTransient()) continue;
             break;
         }
 
@@ -162,7 +200,6 @@ bool tryPingEndpoint(
     closesocket(sock);
     return ok;
 }
-#endif
 
 } // namespace
 
@@ -350,7 +387,6 @@ ServerPingResult RakNetPinger::pingOnce(
 ) {
     ServerPingResult res;
     res.state = ServerPingResult::State::Offline;
-#ifdef _WIN32
     ensureWinsock();
 
     auto isCancelled = [&]() noexcept {
@@ -404,7 +440,6 @@ ServerPingResult RakNetPinger::pingOnce(
         if (isCancelled()) return res;
         if (tryPingEndpoint(ep, 0x02, perAttemptMs, res, genCounter, expectedGen)) return res;
     }
-#endif
     return res;
 }
 

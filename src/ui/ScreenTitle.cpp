@@ -138,7 +138,7 @@ void MenuRouter::renderTitle(
     if (mConfig.menu.showVersionFooter) {
         Color const white = Color::fromHex(0xFFFFFF);
         r.drawText(Rect::xywh(2.0f, h - 10.0f, w * 0.6f, 9.0f), ctx.versionLabel, white, 1.0f, TextAlign::Left, true);
-        r.drawText(Rect::xywh(w * 0.4f, h - 10.0f, w * 0.6f - 2.0f, 9.0f), tr("javaui.menu.vanilla_ui_hint"), white, 1.0f, TextAlign::Right, true);
+        if (!mTouchMode) r.drawText(Rect::xywh(w * 0.4f, h - 10.0f, w * 0.6f - 2.0f, 9.0f), tr("javaui.menu.vanilla_ui_hint"), white, 1.0f, TextAlign::Right, true);
     }
 }
 bool loadingScreenIsTranslucent(UiStyle style, LoadingContextKind kind) noexcept {
