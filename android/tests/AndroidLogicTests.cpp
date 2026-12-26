@@ -583,6 +583,31 @@ void testProgressScreen() {
     CHECK(flags(icon) == hidden); // the game's own choice
     CHECK(flags(dialog) == visible);
 
+    // A dialog of unknown name that the factory put next to itself.
+    {
+        factory.vec(0x90, inFactory.at(), 0);
+        state::ProgressHider beside;
+        CHECK(beside.hide(root.at()) && !beside.hasNewPart(root.at()));
+        Blob more(80), box(0xC0), inBox(48), a(0xC0), b(0xC0), c(0xC0);
+        for (Blob* x : {&box, &a, &b, &c}) x->put(0x18, visible), x->str(0x20, "x");
+        for (int i = 0; i < 4; ++i) more.ptr(static_cast<std::size_t>(i) * 16, state::load<void*>(inContent.at(), static_cast<std::size_t>(i) * 16));
+        more.ptr(64, box.at());
+        box.vec(0x90, inBox.at(), 48);
+        inBox.ptr(0, a.at());
+        inBox.ptr(16, b.at());
+        inBox.ptr(32, c.at());
+        content.vec(0x90, more.at(), 80);
+        CHECK(beside.hasNewPart(root.at()));
+        c.str(0x20, "bottom_button");
+        CHECK(state::hasPopup(root.at()));
+        CHECK(beside.hide(root.at()) && flags(box) == hidden);
+        beside.restore(root.at());
+        CHECK(flags(box) == visible && flags(icon) == hidden);
+        CHECK(state::describeControls(root.at()).size() == 12);
+        content.vec(0x90, inContent.at(), 64);
+        factory.vec(0x90, inFactory.at(), 16);
+    }
+
     factory.str(0x20, "other"); // no factory: nothing is hidden
     CHECK(!hider.hide(root.at()) && flags(title) == visible);
     CHECK(state::hasPopup(root.at())); // but the dialog is known by its name, too

@@ -23,6 +23,7 @@ namespace {
 constexpr double kViewTimeout   = 0.4;  // a Bedrock screen not drawn for this long was closed
 constexpr double kLaunchTimeout = 20.0; // for Bedrock's own progress screen to appear after we asked for a world
 constexpr double kJoinPortAge   = 120.0; // how long an answer about a server's port is used
+constexpr double kJoinHidden    = 6.0;   // Bedrock's joining screen is covered for this long at most
 constexpr double kCloseTimeout  = 1.5;  // for Bedrock's disconnect screen to close
 
 // Android KeyEvent codes and the virtual keys MenuRouter understands.
@@ -254,9 +255,17 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     if (kind == ViewKind::Progress) {
         bool const  ours = mConfig.menu.replaceLoadingScreen && isLoading(t);
         void* const root = objects::rootControl(view);
-        if (ours && !mBedrockProgress && root && state::hasPopup(root)) {
-            JAVAUI_LOG(ANDROID_LOG_INFO, "Bedrock's loading screen asks something; showing it");
-            mBedrockProgress = true;
+        if (ours && !mBedrockProgress && root) {
+            char const* why = nullptr;
+            if (state::hasPopup(root)) why = "a dialog";
+            else if (mProgressHider.hasNewPart(root)) why = "a new part";
+            // Whatever a server waits for must be visible in the end, even when it was not recognised.
+            else if (mContext.loadingKind == ui::LoadingContextKind::Server && t - mLoadingSince > kJoinHidden) why = "a long wait";
+            if (why) {
+                JAVAUI_LOG(ANDROID_LOG_INFO, "showing Bedrock's loading screen: %s", why);
+                for (auto const& line : state::describeControls(root)) JAVAUI_LOG(ANDROID_LOG_INFO, "  %s", line.c_str());
+                mBedrockProgress = true;
+            }
         }
         // Only hidden: Bedrock's screen must keep running, it is what moves the start of the world along.
         mHideProgress = ours && !mBedrockProgress && root && mProgressHider.hide(root);
