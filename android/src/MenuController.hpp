@@ -67,6 +67,7 @@ private:
     void              handleInput(Frame const& f, double now);
     void              drawMenu(Frame const& f, double now);
     void              drawReturnChip(Frame const& f);
+    void              applyLanguage();
     void              refreshWorlds();
     void              refreshServers();
     void              workLoop();
@@ -76,6 +77,7 @@ private:
     JavaUIConfig                    mConfig;
     std::filesystem::path           mConfigPath;
     std::filesystem::path           mGameData;
+    std::string                     mDeviceLanguage;
     RakNetPinger                    mPinger;
     std::unique_ptr<ui::MenuRouter> mRouter;
     GameBridge                      mBridge;

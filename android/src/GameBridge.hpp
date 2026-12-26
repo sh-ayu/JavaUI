@@ -34,6 +34,9 @@ public:
     // Finds the game's JNI entry points. False when any is missing.
     bool init(JavaVM* vm);
 
+    // The language the app runs in ("ja-JP"); "" when unknown.
+    std::string deviceLanguage();
+
     void post(GameAction action);
     // Client thread, once per ClientInstance::update. Returns false when an action could not be carried out.
     bool run(void* client);

@@ -32,7 +32,8 @@ constexpr ViewKind classifyView(std::string_view root) noexcept {
         || name == "overworld_loading_progress_screen" || name == "world_saving_progress_screen") {
         return ViewKind::Progress;
     }
-    if (name.find("cubemap") != std::string_view::npos || name.find("panorama") != std::string_view::npos
+    // The crosshair is a screen of its own, drawn in every frame below the pause menu: it must not take its touches.
+    if (name == "hud_crosshair_screen" || name.find("cubemap") != std::string_view::npos || name.find("panorama") != std::string_view::npos
         || name == "toast_screen" || name == "debug_screen" || name == "safe_zone_screen" || name == "screen_overlay"
         || name == "gamepad_cursor_screen" || name == "globalpause_screen" || name == "chat_toast"
         || name == "in_game_toast") {

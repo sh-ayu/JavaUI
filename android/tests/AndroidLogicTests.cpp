@@ -111,6 +111,7 @@ void testScreens() {
     CHECK(classifyView("start_screen") == ViewKind::Title);
     CHECK(classifyView("pause.pause_screen") == ViewKind::Pause);
     CHECK(classifyView("hud.hud_screen") == ViewKind::Hud);
+    CHECK(classifyView("hud_crosshair.hud_crosshair_screen") == ViewKind::Ignored); // or the pause menu gets no touches
     CHECK(classifyView("globalpause.globalpause_screen") == ViewKind::Ignored);
     CHECK(classifyView("start.start_screen_background_cubemap") == ViewKind::Ignored);
     CHECK(classifyView("") == ViewKind::Ignored);

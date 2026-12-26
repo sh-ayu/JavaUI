@@ -55,6 +55,9 @@
 - タイトルは設定 `oreui_entry_flow`（ID 0x2E8）が 2 のときだけ新UI（`/main-menu`）になり、それ以外は `start_screen`。
   起動時に `options.txt` の `oreui_entry_flow_last_known_state` から決まる。13T は 1（旧タイトル）。
   2 になった端末では、今の差し替えはタイトルに効かない。
+- `hud_crosshair_screen` はワールド内で毎フレーム描かれる独立した画面。「上にかぶさった画面」に数えると、ポーズ画面の
+  タッチが裏の統合版に抜ける（13T で Quit がマーケットプレイスになった）。新しい常時表示の画面が増えたら同じことが起きる。
+- `game_language` は、ゲーム内で言語を選ぶまで空。その場合は端末の言語を使う。
 - 行列スタックは `ScreenContext` +0x18 のカメラの +0x48（push は 0x119a46d8）。
 - `_pushRoute` は 0x937e6dc。0x937bc38 は隣にある別の関数。
 

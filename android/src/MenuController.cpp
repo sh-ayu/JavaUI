@@ -50,9 +50,10 @@ bool MenuController::init(JavaVM* vm, std::filesystem::path const& configDir, Pr
         return false;
     }
 
-    mGameData = findGameData(profile);
+    mDeviceLanguage = mBridge.deviceLanguage();
+    mGameData       = findGameData(profile);
     if (mGameData.empty()) JAVAUI_LOG(ANDROID_LOG_WARN, "no game data folder found; the world list will be empty");
-    setUiLang(uiLangFromCode(readGameLanguage(mGameData)));
+    applyLanguage();
     if (parsed && mConfig.menu.autoImportServersTxt && !mGameData.empty()) {
         for (auto const& sv : parseExternalServersTxt(mGameData / "minecraftpe" / "external_servers.txt")) {
             bool const known = std::any_of(mConfig.servers.begin(), mConfig.servers.end(), [&](SavedServer const& s) {
@@ -154,6 +155,12 @@ bool MenuController::isLoading(double t) const {
     return mRouter->currentScreen() == ui::MenuScreenId::Loading && !mRouter->isVanillaBypass() && t < mBusyUntil;
 }
 
+// Until the player picks a language in Bedrock, "game_language" is empty and the game follows the device.
+void MenuController::applyLanguage() {
+    auto const code = readGameLanguage(mGameData);
+    setUiLang(uiLangFromCode(code.empty() ? mDeviceLanguage : code));
+}
+
 // Bedrock opened (or came back to) one of the screens we replace.
 void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
     bool const fresh = kind != mMenuKind || t - mLastMenuView > kViewTimeout;
@@ -191,7 +198,7 @@ void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
         mPlayersOpen              = false;
         mContext.loadingPreparing = false;
         mRouter->openScreen(base);
-        setUiLang(uiLangFromCode(readGameLanguage(mGameData)));
+        applyLanguage();
     }
 }
 

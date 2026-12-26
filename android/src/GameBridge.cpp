@@ -55,6 +55,27 @@ bool GameBridge::init(JavaVM* vm) {
     return mProcessUri && mBackPressed;
 }
 
+std::string GameBridge::deviceLanguage() {
+    Env           env(mVm);
+    JNIEnv* const e = env.get();
+    std::string   out;
+    if (!e || e->PushLocalFrame(8) != JNI_OK) return out;
+    jclass const    cls    = e->FindClass("java/util/Locale");
+    jmethodID const get    = cls ? e->GetStaticMethodID(cls, "getDefault", "()Ljava/util/Locale;") : nullptr;
+    jmethodID const tag    = get ? e->GetMethodID(cls, "toLanguageTag", "()Ljava/lang/String;") : nullptr;
+    jobject const   locale = tag ? e->CallStaticObjectMethod(cls, get) : nullptr;
+    auto const      text   = locale && !e->ExceptionCheck() ? static_cast<jstring>(e->CallObjectMethod(locale, tag)) : nullptr;
+    if (text && !e->ExceptionCheck()) {
+        if (char const* const chars = e->GetStringUTFChars(text, nullptr)) {
+            out = chars;
+            e->ReleaseStringUTFChars(text, chars);
+        }
+    }
+    if (e->ExceptionCheck()) e->ExceptionClear();
+    e->PopLocalFrame(nullptr);
+    return out;
+}
+
 void GameBridge::post(GameAction action) {
     std::lock_guard lock(mMutex);
     if (mActions.size() < 32) mActions.push_back(std::move(action));
@@ -120,13 +141,17 @@ bool GameBridge::perform(void* client, GameAction const& action) {
                 JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server: %s", query ? "ok" : "address refused");
                 return query && openUri("connect", *query);
             },
-            [&](Resume const&) { return pressBack(); },
+            [&](Resume const&) {
+                JAVAUI_LOG(ANDROID_LOG_INFO, "back");
+                return pressBack();
+            },
             [&](LeaveWorld const&) {
                 JAVAUI_LOG(ANDROID_LOG_INFO, "leave world");
                 vcall<void, bool, bool>(client, client::RequestLeaveGame, true, false);
                 return true;
             },
             [&](QuitGame const&) {
+                JAVAUI_LOG(ANDROID_LOG_INFO, "quit game");
                 std::string const src("JavaUI"), reason("User requested quit");
                 vcall<void, std::string const&, std::string const&>(client, client::Quit, src, reason);
                 return true;
