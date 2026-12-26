@@ -6,6 +6,8 @@
 
 JavaUI brings Java-style menus and inventory controls to Minecraft Bedrock on Windows. Create a world, edit game rules, join a server or reorder resource packs from the same set of menus.
 
+An Android preview is available as a separate package: see [Android (preview)](#android-preview). Everything else on this page describes the Windows version.
+
 **Target** — Minecraft Bedrock 1.26.60.05 on Windows x64 with LeviLamina Client 26.60.x. Built with 26.60.10.
 
 **Optional companions** — [JavaChat](https://github.com/sh-ayu/JavaChat) provides the chat interface. [PackPriorityOverride](https://github.com/sh-ayu/PackPriorityOverride) (PPO) v0.3.0-beta.1 or later can apply resource pack changes in a local world when you press Done. Both are distributed separately.
@@ -41,6 +43,25 @@ Open JavaUI Settings in game or edit `mods/JavaUI/config/config.json` while Mine
 - MercuryUI takes priority over menus by default when detected. Other modules remain configurable.
 - Your config may contain saved server addresses and recent world details. Remove them before sharing a bug report.
 
+## Android (preview)
+
+Java-style menus with touch controls for LeviLauncher on Android. It is made for **Minecraft Bedrock 1.26.71.1 (ARM64) only** and does nothing on other versions. So far it has been tested on one phone, a Xiaomi 13T.
+
+**Included** — title, world list, server list, pause, loading, saving and disconnect screens, the player list (a button on the pause menu), status effects and the sidebar scoreboard.
+
+1. Close Minecraft and download `JavaUI-client-android-arm64.mcmod` from Releases.
+2. Import it in LeviLauncher and start the game. The Java menus are on from the first start.
+
+- **Switch menus**: tap **Vanilla Bedrock UI** on the title screen or **Vanilla Pause** on the pause screen. The **Java UI** button at the bottom brings the Java menus back.
+- **Turn it off**: disable JavaUI in LeviLauncher and restart the game. If the game crashes within 10 seconds of the first Java menu, the next start uses Bedrock's menus automatically.
+- **Settings**: `config/config.json` in the JavaUI mod folder. Close the game before editing it.
+
+Known limits:
+
+- Devices on which Bedrock uses its new title screen keep that title screen.
+- The death screen, the inventory, world creation, settings and the resource pack question are Bedrock's own.
+- The sidebar scoreboard can overlap the touch buttons at the right edge of the screen, and a camera hole on that side can cover it.
+
 ## Build
 
 Use xmake 3.0 or later, clang-cl and the Windows SDK. Packaging requires Python 3.11 or later.
@@ -52,6 +73,8 @@ xmake run javaui_tests
 xmake build JavaUI
 python scripts/package.py
 ```
+
+For the Android package see [android/NOTES.md](android/NOTES.md) (Japanese).
 
 The client ZIP and SHA-256 checksum are written to `dist/`. To work on the standalone tests without LeviLamina, configure with `--with_mod=n` and run only the test target.
 

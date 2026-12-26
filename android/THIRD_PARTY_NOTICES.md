@@ -41,8 +41,8 @@ build was prepared.
 
 ## Android NDK
 
-The ARM64 build links the C++ runtime statically. See NOTICE.toolchain in the package
-for the NDK toolchain notices. The package does not include libpreloader.so.
+The ARM64 library contains parts of the NDK's C++ runtime and takes the rest from the preloader at run time. See
+NOTICE.toolchain in the package for the NDK toolchain notices. The package does not include libpreloader.so.
 
 ## JSON for Modern C++
 

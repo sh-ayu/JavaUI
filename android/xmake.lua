@@ -28,7 +28,7 @@ if is_plat("android") then
         add_shflags("-Wl,-z,max-page-size=16384", "-Wl,--no-undefined")
         add_shflags("-Wl,-z,nodelete", {force = true})
         after_build(function(target)
-            os.vrunv("python", {"scripts/package.py", target:targetfile()})
+            os.vrunv("python", {"scripts/package.py", target:targetfile(), get_config("ndk")})
         end)
 else
     add_requires("nlohmann_json")

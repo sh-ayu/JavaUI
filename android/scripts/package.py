@@ -10,6 +10,7 @@ ALLOWED = {"liblog.so", "libdl.so", "libc.so", "libm.so", "libpreloader.so"}
 
 root = Path(__file__).resolve().parents[1]
 lib = Path(sys.argv[1]).resolve()
+ndk_notice = (Path(sys.argv[2]) / "NOTICE.toolchain").read_bytes()
 target = (root / "src/Target.hpp").read_text(encoding="utf-8")
 [game] = re.findall(r'MinecraftVersion\[\]\s*= "([0-9.]+)";', target)
 [version] = re.findall(r'ModVersion\[\]\s*= "([0-9A-Za-z.\-]+)";', target)
@@ -51,11 +52,12 @@ for text in (b"PLGetModRegistration\0", game.encode() + b"\0", version.encode())
 manifest = dict(type="preload-native", name="JavaUI", author="sh-ayu",
                 description="Java-style menus with touch controls, loading and disconnect screens, effect icons, sidebar and tooltips.",
                 version=version, minecraft_versions=[game], entry=lib.name,
-                icon="icon.png", overwrite_files=["icon.png", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+                icon="icon.png", overwrite_files=["icon.png", "LICENSE", "THIRD_PARTY_NOTICES.md", "NOTICE.toolchain"],
                 overwrite_folders=[])
 entries = {"manifest.json": json.dumps(manifest, indent=2).encode(), lib.name: elf,
            "icon.png": (root.parent / "assets/icon.png").read_bytes(),
            "LICENSE": (root.parent / "LICENSE").read_bytes(),
+           "NOTICE.toolchain": ndk_notice,
            "THIRD_PARTY_NOTICES.md": (root / "THIRD_PARTY_NOTICES.md").read_bytes()}
 path = lib.parent / "JavaUI.mcmod"
 with ZipFile(path, "w", ZIP_DEFLATED) as archive:

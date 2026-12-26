@@ -1,5 +1,15 @@
 # JavaUI
 
+## Android v0.1.0 (preview)
+
+First Android version, for LeviLauncher and Minecraft Bedrock 1.26.71.1 (ARM64) only. The Windows version is not changed.
+
+- Java-style title, world list, server list, pause, loading, saving and disconnect screens with touch controls.
+- Player list on the pause menu, status effects and sidebar scoreboard.
+- After a crash at startup the next start uses Bedrock's menus.
+
+Android 版の初回試用版。LeviLauncher と Minecraft Bedrock 1.26.71.1（ARM64）専用。Windows 版に変更はありません。
+
 ## v1.0.3
 
 - Temporarily removed the UI Style selector. Menus use Modern while retaining saved Classic preferences.
