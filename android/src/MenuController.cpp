@@ -1,15 +1,18 @@
 #include "MenuController.hpp"
 
+#include "Clock.hpp"
+#include "GameObjects.hpp"
 #include "Log.hpp"
 #include "Target.hpp"
 #include "Uri.hpp"
+#include "core/DisconnectInfo.h"
 #include "core/Lang.h"
 #include "ui/JavaWidgets.h"
+#include "ui/TabListRenderer.h"
 
 #include <pl/Input.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -17,17 +20,12 @@ namespace javaui::android {
 namespace {
 
 constexpr double kViewTimeout   = 0.4;  // a Bedrock screen not drawn for this long was closed
-constexpr double kTouchHold     = 0.25; // touches stay ours this long after the last drawn menu frame
-constexpr double kGuardSeconds  = 10.0;
-constexpr double kLaunchTimeout = 20.0;
+constexpr double kLaunchTimeout = 20.0; // for Bedrock's own progress screen to appear after we asked for a world
+constexpr double kCloseTimeout  = 1.5;  // for Bedrock's disconnect screen to close
 
 // Android KeyEvent codes and the virtual keys MenuRouter understands.
 constexpr int kKeyBack = 4, kKeyLeft = 21, kKeyRight = 22, kKeyEnter = 66, kKeyDel = 67, kKeyEscape = 111;
 constexpr int kVkBack = 0x08, kVkReturn = 0x0D, kVkEscape = 0x1B, kVkLeft = 0x25, kVkRight = 0x27;
-
-double now() noexcept {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 
 } // namespace
 
@@ -66,6 +64,7 @@ bool MenuController::init(JavaVM* vm, std::filesystem::path const& configDir, Pr
     mContext.versionLabel = std::string("Minecraft ") + MinecraftVersion + " (JavaUI " + ModVersion + ")";
     mRouter               = std::make_unique<ui::MenuRouter>(mConfig, mPinger, makeCallbacks());
     mRouter->setTouchMode(true);
+    mHud.init(mConfig, configDir);
     mWorker  = std::thread([this] { workLoop(); });
     mReady   = true;
     return true;
@@ -84,6 +83,7 @@ void MenuController::shutdown() {
     mPinger.cancel();
     mBridge.clear();
     mGuard.disarm();
+    mHud.shutdown();
 }
 
 ui::MenuCallbacks MenuController::makeCallbacks() {
@@ -100,24 +100,25 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
         mBridge.post(Resume{});
     };
     c.onLeaveWorld = [this] {
-        mContext.loadingKind = ui::LoadingContextKind::Saving;
-        mRouter->openScreen(ui::MenuScreenId::Loading);
-        mBusyUntil = now() + kLaunchTimeout;
+        beginLoading(ui::LoadingContextKind::Saving, now());
         mBridge.post(LeaveWorld{});
     };
     c.onLaunchWorld = [this](LocalWorldEntry const& w) {
-        mContext.loadingKind      = ui::LoadingContextKind::World;
-        mContext.loadingPreparing = true;
-        mRouter->openScreen(ui::MenuScreenId::Loading);
-        mBusyUntil = now() + kLaunchTimeout;
+        beginLoading(ui::LoadingContextKind::World, now());
+        mContext.loadingSeed = static_cast<std::uint32_t>(abi::hash(w.levelId));
         mBridge.post(LaunchWorld{w.levelId});
     };
     c.onConnectServer = [this](SavedServer const& s) {
         if (!connectServerQuery(s.host, s.port)) return; // stays on the form / list
-        mContext.loadingKind = ui::LoadingContextKind::Server;
-        mRouter->openScreen(ui::MenuScreenId::Loading);
-        mBusyUntil = now() + kLaunchTimeout;
+        beginLoading(ui::LoadingContextKind::Server, now());
         mBridge.post(ConnectServer{s.host, s.port});
+    };
+    // Back also cancels Bedrock's own joining screen. That screen is visible again from now on, so its own Cancel
+    // is there if the game does not take ours.
+    c.onCancelJoin = [this] {
+        mBusyUntil = 0.0;
+        mRouter->openScreen(ui::MenuScreenId::Servers);
+        mBridge.post(Resume{});
     };
     // The router has already switched itself to bypass when these are called.
     c.onOpenVanillaUi          = [this] { mTemporaryBypass = false; };
@@ -138,18 +139,19 @@ void MenuController::bypassTo(GameAction action, bool temporary) {
     mBridge.post(std::move(action));
 }
 
-bool MenuController::readFrame(void* context, Frame& f) const {
-    using namespace abi;
-    f.context = context;
-    f.client  = field<void*>(context, context::kClient);
-    if (!f.client) return false;
-    f.screen   = vcall<Area>(context, context::GetFullClippingRectangle);
-    f.guiScale = vcall<float>(f.client, client::GetGuiScale);
-    float const w = f.screen.x1 - f.screen.x0, h = f.screen.y1 - f.screen.y0;
-    if (!(std::isfinite(w) && std::isfinite(h) && w >= 64.0f && h >= 64.0f && w <= 16384.0f && h <= 16384.0f)) return false;
-    if (!(std::isfinite(f.guiScale) && f.guiScale >= 0.5f && f.guiScale <= 32.0f)) return false;
-    f.scale = computeMenuScale(w, h, f.guiScale);
-    return true;
+void MenuController::beginLoading(ui::LoadingContextKind kind, double t) {
+    mContext.loadingKind      = kind;
+    mContext.loadingPreparing = kind == ui::LoadingContextKind::World; // until Bedrock's progress screen appears
+    mContext.loadingProgress  = 0.0f;
+    mLoadingSince             = t;
+    mBusyUntil                = t + kLaunchTimeout;
+    mRouter->openScreen(ui::MenuScreenId::Loading);
+}
+
+// A world, server or leave that was asked for in a Java menu is on its way. Anything started from Bedrock's own
+// screens keeps Bedrock's loading screen.
+bool MenuController::isLoading(double t) const {
+    return mRouter->currentScreen() == ui::MenuScreenId::Loading && !mRouter->isVanillaBypass() && t < mBusyUntil;
 }
 
 // Bedrock opened (or came back to) one of the screens we replace.
@@ -181,34 +183,57 @@ void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
         }
         return;
     }
+    if (mDisconnectLeft > 0.0) { // back from the disconnect screen, to where its button led
+        mDisconnectLeft = 0.0;
+        if (kind == ViewKind::Title && mRouter->isOpen()) return;
+    }
     if (fresh || !mRouter->isOpen()) {
+        mPlayersOpen              = false;
         mContext.loadingPreparing = false;
         mRouter->openScreen(base);
         setUiLang(uiLangFromCode(readGameLanguage(mGameData)));
     }
 }
 
-bool MenuController::beforeView(ViewKind kind, void* context) {
-    if (!mReady) return false;
+bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
+    if (!mReady || kind == ViewKind::Ignored) return false;
+    double const t = now();
     if (kind == ViewKind::Other) {
-        // Drawn after our menu: a Bedrock dialog is on top and must get the touches.
-        mCoveredThisFrame = true;
+        mLastOther = t;
         return false;
     }
-    if (kind != ViewKind::Title && kind != ViewKind::Pause) return false;
-
-    mCovered          = mCoveredThisFrame;
-    mCoveredThisFrame = false;
-
-    double const t = now();
-    Frame        f;
-    if (!readFrame(context, f)) return false;
-    bool const inWorld = abi::vcall<void*>(f.client, abi::client::GetLocalPlayer) != nullptr;
+    if (kind == ViewKind::Hud) {
+        {
+            std::lock_guard lock(mMutex);
+            mWasInWorld = true;
+            // The world is on screen, so its loading screen is over ("Saving world" on the other hand starts here).
+            if (isLoading(t) && mContext.loadingKind != ui::LoadingContextKind::Saving) mRouter->closeOverlay();
+        }
+        mHud.beforeHud(view, context);
+        return false;
+    }
 
     std::lock_guard lock(mMutex);
+    if (kind == ViewKind::Disconnect) return beforeDisconnect(view, context, t);
+    if (kind == ViewKind::Progress) {
+        bool const wasHidden = mHideProgress;
+        mHideProgress        = mConfig.menu.replaceLoadingScreen && isLoading(t);
+        if (!mHideProgress) mLastOther = t;
+        // Only hidden: Bedrock's screen must keep running, it is what moves the start of the world along.
+        void* const root = objects::rootControl(view);
+        if (root && (mHideProgress || wasHidden)) state::setControlHidden(root, mHideProgress);
+        return false;
+    }
+    // Bedrock draws its title below the disconnect screen; ours covers both.
+    if (t - mLastDisconnect < 0.1 && !mKeepDisconnect) return true;
+
+    Frame f;
+    if (!readFrame(context, f)) return false;
+    bool const inWorld = abi::vcall<void*>(f.client, abi::client::GetLocalPlayer) != nullptr;
     if (kind == ViewKind::Title ? !mConfig.menu.replaceTitleScreen : !mConfig.menu.replacePauseScreen) return false;
     mContext.inWorld       = inWorld;
     mContext.isLocalServer = mContext.loadingKind != ui::LoadingContextKind::Server;
+    if (kind == ViewKind::Title && !inWorld) mWasInWorld = false;
     if (kind == ViewKind::Pause && t < mResumeUntil) {
         mLastMenuView = -1.0e9; // the next pause starts on its first page
         return true;
@@ -216,28 +241,98 @@ bool MenuController::beforeView(ViewKind kind, void* context) {
     enterMenu(kind, t, inWorld);
     if (mRouter->isVanillaBypass()) return false;
 
-    if (!mCovered) handleInput(f, t);
+    if (!isCovered(t)) handleInput(f, t);
     if (mRouter->isVanillaBypass()) { // a button just opened a Bedrock screen: the next finger is Bedrock's
         mTouchUntil = 0.0;
         mGesture.reset();
         return false;
     }
-    if (!mRouter->isOpen()) return true;          // Return to Game was pressed
+    if (!mRouter->isOpen()) return true; // Return to Game was pressed
 
     if (mFirstMenuDraw == 0.0) {
-        mGuard.arm();
         mFirstMenuDraw = t;
-    } else if (mGuard.armed() && t - mFirstMenuDraw > kGuardSeconds) {
-        mGuard.disarm();
+        mGuard.arm();
+    }
+    bool const pauseMenu = mRouter->currentScreen() == ui::MenuScreenId::Pause;
+    if (!pauseMenu) mPlayersOpen = false;
+    if (!mPlayersOpen) drawMenu(f, t);
+    if (pauseMenu && mConfig.tab.enabled) {
+        mPlayersUntil = t + 1.0;
+        drawPlayers(f, t);
+    }
+    ownTouches(t);
+    return true;
+}
+
+// Java's level loading / connecting / saving screen over Bedrock's hidden progress panel.
+void MenuController::drawLoading(void* context, double t) {
+    Frame f;
+    if (!readFrame(context, f)) return;
+    mContext.inWorld          = false; // Cancel belongs to the joining screen
+    mContext.loadingPreparing = false;
+    mBusyUntil                = std::max(mBusyUntil, t + 5.0); // as long as Bedrock is still at it
+    // Bedrock does not say how far it is: the bar slows down towards the end and never claims to be done.
+    mContext.loadingProgress = std::min(0.97f, 1.0f - std::exp(static_cast<float>(mLoadingSince - t) / 6.0f));
+    if (!isCovered(t)) handleInput(f, t);
+    if (!isLoading(t)) return; // cancelled
+    drawMenu(f, t);
+    ownTouches(t);
+}
+
+// Java's DisconnectedScreen, with the reason Bedrock's own screen has.
+bool MenuController::beforeDisconnect(void* view, void* context, double t) {
+    bool const fresh = t - mLastDisconnect > kViewTimeout;
+    mLastDisconnect  = t;
+    if (fresh) {
+        mDisconnectLeft = 0.0;
+        state::DisconnectTexts     texts;
+        void const* const          controller = objects::disconnectController(view);
+        std::optional<std::string> message;
+        if (controller && state::readDisconnect(controller, texts) && !texts.accountLink) {
+            message = objects::translate(texts.message.empty() ? texts.title : texts.message);
+        }
+        // Never show less than Bedrock would: without a readable reason its own screen stays.
+        mKeepDisconnect = !mConfig.menu.replaceDisconnect || !message || message->empty();
+        if (!mKeepDisconnect) {
+            auto const text          = buildDisconnectText(mWasInWorld ? DisconnectStage::InGame : DisconnectStage::Connecting, {}, *message);
+            mContext.disconnectTitle = text.title;
+            mContext.disconnectBody  = text.body;
+            mTemporaryBypass         = false;
+            mRouter->setVanillaBypass(false);
+            mRouter->openScreen(ui::MenuScreenId::Disconnect);
+        }
+        mWasInWorld = false;
+    }
+    if (!mKeepDisconnect && mDisconnectLeft > 0.0 && t - mDisconnectLeft > kCloseTimeout) {
+        JAVAUI_LOG(ANDROID_LOG_WARN, "Bedrock's disconnect screen did not close; showing it");
+        mKeepDisconnect = true;
+    }
+    Frame f;
+    if (mKeepDisconnect || !readFrame(context, f)) {
+        mLastOther = t;
+        return false;
+    }
+    if (!isCovered(t) && mDisconnectLeft == 0.0) {
+        handleInput(f, t);
+        if (mRouter->currentScreen() != ui::MenuScreenId::Disconnect) {
+            mDisconnectLeft = t;
+            mBridge.post(Resume{}); // Back closes Bedrock's screen, which is still open below ours
+        }
     }
     drawMenu(f, t);
-    mTouchUntil = mCovered ? 0.0 : t + kTouchHold;
+    ownTouches(t);
     return true;
 }
 
 void MenuController::afterView(ViewKind kind, void* context) {
-    if (!mReady || (kind != ViewKind::Title && kind != ViewKind::Pause)) return;
+    if (!mReady) return;
+    if (kind == ViewKind::Hud) mHud.afterHud(context);
+    if (kind != ViewKind::Title && kind != ViewKind::Pause && kind != ViewKind::Progress) return;
     std::lock_guard lock(mMutex);
+    if (kind == ViewKind::Progress) {
+        if (mHideProgress) drawLoading(context, now());
+        return;
+    }
     // Only on Bedrock's own title / pause screen that the player chose to see.
     if (!mRouter->isVanillaBypass() || mMenuKind != kind) return;
     Frame f;
@@ -277,7 +372,7 @@ void MenuController::handleInput(Frame const& f, double t) {
         float const x = s.x / px, y = s.y / px - mOffsetY;
         auto const  g = mGesture.feed(s.action, x, y);
         if (g.scroll != 0.0f) mRouter->onMouseWheel(-g.scroll / 24.0f); // the router moves 24 units per notch
-        if (!g.tap) continue;
+        if (!g.tap || onPlayersTap(g.x, g.y)) continue;
         mRouter->onMouseDown(g.x, g.y, 0, t, mContext);
         mRouter->onMouseUp(g.x, g.y, 0);
         // The keyboard follows every tap on a text box, even one that already has the focus.
@@ -296,6 +391,8 @@ void MenuController::handleInput(Frame const& f, double t) {
     for (auto const& k : keys) {
         if (!k.text.empty()) {
             mRouter->onTextInput(k.text);
+        } else if (k.vk == kVkEscape && mPlayersOpen) {
+            mPlayersOpen = false;
         } else if (k.vk == kVkEscape && mRouter->currentScreen() == ui::MenuScreenId::Loading) {
             mBusyUntil = 0.0; // Back gives up waiting
         } else {
@@ -317,8 +414,48 @@ void MenuController::drawMenu(Frame const& f, double t) {
     mRouter->render(r, f.scale.width, f.scale.height, pointer, mContext, t);
 }
 
+// Java shows the player list while Tab is held. With touch it is a button of the pause menu, and the list takes
+// the menu's place until the next tap.
+void MenuController::drawPlayers(Frame const& f, double t) {
+    if (mPlayers.players.size() < 2) {
+        mPlayersOpen   = false;
+        mPlayersButton = {};
+        return;
+    }
+    GameRenderer r(f.context, f.client, f.screen, f.scale, 0.0f);
+    if (mPlayersOpen) {
+        ui::renderJavaTabList(r, mPlayers, mConfig.tab, mConfig.uiStyle, f.scale.width, f.scale.height, t);
+        return;
+    }
+    std::string const label = std::string(tr("javaui.menu.players")) + " (" + std::to_string(mPlayers.players.size()) + ")";
+    float const       width = std::ceil(r.measureText(label, 1.0f)) + 16.0f;
+    mPlayersButton          = ui::Rect::xywh(std::floor(f.scale.width - width) - 4.0f, 4.0f, width, 20.0f);
+    ui::drawJavaButton(r, mConfig.uiStyle, mPlayersButton, label, false, true);
+}
+
+bool MenuController::onPlayersTap(float x, float y) {
+    if (mRouter->currentScreen() != ui::MenuScreenId::Pause) return false;
+    if (!mPlayersOpen && !mPlayersButton.contains(x, y)) return false;
+    mPlayersOpen = !mPlayersOpen;
+    mBridge.post(ClickSound{});
+    return true;
+}
+
 void MenuController::update(void* client) {
     if (!mReady) return;
+    double const t = now();
+    if (mGuard.armed() && t - mFirstMenuDraw > kGuardSeconds) mGuard.disarm();
+    mHud.update();
+    if (t < mPlayersUntil && t - mPlayersRead > 1.0) {
+        mPlayersRead = t;
+        auto            players = objects::players(client);
+        std::lock_guard lock(mMutex);
+        mPlayers.isRemoteServer = !mContext.isLocalServer;
+        for (auto& p : players) {
+            if (mContext.isLocalServer && p.isHost) p.pingMs = 0; // Bedrock does not tell pings; the host has none
+        }
+        mPlayers.players = std::move(players);
+    }
     if (int const request = mKeyboardRequest.exchange(0); request > 0) pl::input::showKeyboard();
     else if (request < 0) pl::input::hideKeyboard();
     if (!mBridge.run(client)) mActionFailed = true;

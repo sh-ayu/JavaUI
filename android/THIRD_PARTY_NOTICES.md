@@ -2,9 +2,9 @@
 
 ## BedrockTools
 
-The signature scanner and the byte patterns in `src/Signatures.cpp` (except RouterPushRoute), the
+The signature scanner and the byte patterns in `src/Signatures.cpp` (except those noted in `src/Signatures.hpp`), the
 drawing structures in `src/GameAbi.hpp` and the way `ClientInstance::update` is hooked in `src/UiMod.cpp`
-are adapted from BedrockTools (https://github.com/QYCottage/BedrockTools).
+are adapted from BedrockTools, as are the entity registry and status effect layouts in `src/GameState.hpp` (https://github.com/QYCottage/BedrockTools).
 
 MIT License
 
@@ -30,7 +30,7 @@ SOFTWARE.
 
 ## LeviLamina
 
-The order of the virtual functions of ClientInstance, UIRenderContext and ScreenView was read from the
+The order of the virtual functions of ClientInstance, UIRenderContext, ScreenView, Level and the scoreboard, player list and control classes was read from the
 LeviLamina headers (https://github.com/LiteLDev/LeviLamina). No LeviLamina code is included.
 
 ## preloader-android

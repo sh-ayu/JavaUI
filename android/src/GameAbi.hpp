@@ -109,11 +109,34 @@ inline constexpr std::size_t Finish                   = 31; // cleanup()
 inline constexpr std::size_t GetTexture               = 33;
 
 inline constexpr std::size_t kClient    = 0x8;   // IClientInstance&
+inline constexpr std::size_t kScreen    = 0x10;  // ScreenContext&
 inline constexpr std::size_t kDebugFont = 0x100; // mDebugTextFontHandle (0xD0) + kFontHandleFont
 } // namespace context
 
+// ScreenContext -> Camera -> worldMatrixStack: a std::deque<Matrix> with 64 matrices of 64 bytes per block.
+namespace matrix {
+inline constexpr std::size_t kCamera = 0x18; // in ScreenContext
+inline constexpr std::size_t kBlocks = 0x50, kStart = 0x68, kSize = 0x70, kDirty = 0x88; // in Camera
+inline constexpr std::size_t kPerBlock = 64;
+} // namespace matrix
+
+namespace level { // Level vtable
+inline constexpr std::size_t GetPlayerList       = 320; // unordered_map<mce::UUID, PlayerListEntry> const&
+inline constexpr std::size_t GetRuntimeActorList = 326;
+inline constexpr std::size_t TryGetScoreboard    = 365;
+} // namespace level
+
+namespace i18n { // I18n vtable
+inline constexpr std::size_t Get = 18; // string get(string const&, shared_ptr<Localization const>)
+} // namespace i18n
+
+namespace hover { // HoverTextRenderer
+inline constexpr std::size_t kContent = 0x10, kFormatted = 0x28, kCursor = 0x40;
+} // namespace hover
+
 namespace view { // ScreenView (no vtable)
 // ScreenView::getScreenName (0x9274018) reads the name through exactly this chain.
+inline constexpr std::size_t kController  = 0x40; // shared_ptr<ScreenController>
 inline constexpr std::size_t kVisualTree  = 0x50; // unique_ptr<VisualTree>
 inline constexpr std::size_t kTreeRoot    = 0x08; // VisualTree::mRootControl
 inline constexpr std::size_t kControlName = 0x20; // UIControl::mName

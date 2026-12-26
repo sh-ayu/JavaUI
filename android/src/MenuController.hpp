@@ -3,10 +3,12 @@
 #include "GameBridge.hpp"
 #include "GameData.hpp"
 #include "GameRenderer.hpp"
+#include "HudController.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "core/JavaUIConfig.h"
 #include "core/RakNetPinger.h"
+#include "core/TabListModel.h"
 #include "ui/MenuRouter.h"
 
 #include <atomic>
@@ -21,9 +23,11 @@
 
 namespace javaui::android {
 
-// Draws the Java title / pause menus in place of Bedrock's and turns touches into menu input.
+// Draws the Java title, pause, loading and disconnect screens in place of Bedrock's and turns touches into menu input.
 // render(): the thread that draws the UI. onTouch / onKey / onText: the Android UI thread. update(): client thread.
 class MenuController {
+    static constexpr double kTouchHold = 0.25; // touches stay ours this long after the last drawn menu frame
+
 public:
     MenuController() = default;
     ~MenuController() { shutdown(); }
@@ -34,9 +38,10 @@ public:
     void shutdown();
 
     // Called for every ScreenView before Bedrock draws it. True: the Java menu was drawn, skip Bedrock's drawing.
-    bool beforeView(ViewKind kind, void* context);
+    bool beforeView(ViewKind kind, void* view, void* context);
     // Called after Bedrock drew the view.
     void afterView(ViewKind kind, void* context);
+    HudController& hud() noexcept { return mHud; }
     void update(void* client);
 
     bool onTouch(int action, int pointerId, float x, float y);
@@ -48,17 +53,16 @@ private:
         int         vk = 0;
         std::string text;
     };
-    struct Frame {
-        void*     context;
-        void*     client;
-        abi::Area screen;
-        float     guiScale;
-        MenuScale scale;
-    };
-
     ui::MenuCallbacks makeCallbacks();
-    bool              readFrame(void* context, Frame& out) const;
     void              enterMenu(ViewKind kind, double now, bool inWorld);
+    void              beginLoading(ui::LoadingContextKind kind, double now);
+    bool              isLoading(double now) const;
+    void              drawLoading(void* context, double now);
+    bool              beforeDisconnect(void* view, void* context, double now);
+    bool              onPlayersTap(float x, float y);
+    void              drawPlayers(Frame const& f, double now);
+    bool              isCovered(double now) const { return now - mLastOther < 0.1; }
+    void              ownTouches(double now) { mTouchUntil = isCovered(now) ? 0.0 : now + kTouchHold; }
     void              bypassTo(GameAction action, bool temporary);
     void              handleInput(Frame const& f, double now);
     void              drawMenu(Frame const& f, double now);
@@ -75,6 +79,7 @@ private:
     RakNetPinger                    mPinger;
     std::unique_ptr<ui::MenuRouter> mRouter;
     GameBridge                      mBridge;
+    HudController                   mHud;
     CrashGuard                      mGuard;
     ui::LiveMenuContext             mContext;
 
@@ -87,12 +92,18 @@ private:
     // Render thread only.
     ViewKind mMenuKind          = ViewKind::Ignored; // which Bedrock screen the open menu replaces
     double   mLastMenuView      = -1.0e9;            // last time that Bedrock screen was drawn
-    double   mFirstMenuDraw     = 0.0;
     double   mResumeUntil       = 0.0; // the pause screen is closing: draw nothing for it
     double   mBusyUntil         = 0.0; // a world or server was asked for: loading screen until Bedrock's appears
     bool     mTemporaryBypass   = false;
-    bool     mCoveredThisFrame  = false;
-    bool     mCovered           = false;
+    double   mLastOther         = -1.0e9; // last time a Bedrock dialog or other screen was drawn: it gets the touches
+    double   mLoadingSince      = 0.0;
+    bool     mHideProgress      = false;  // Bedrock's progress panel is hidden in this frame and ours goes on top
+    bool     mWasInWorld        = false;  // since the last title screen: a disconnect now is "Connection Lost"
+    double   mLastDisconnect    = -1.0e9; // last time Bedrock's disconnect screen was drawn
+    double   mDisconnectLeft    = 0.0;    // when the button of ours was pressed
+    bool     mKeepDisconnect    = false;  // this one is left to Bedrock
+    bool     mPlayersOpen       = false;  // the player list is shown instead of the pause menu
+    ui::Rect mPlayersButton;
     float    mOffsetY           = 0.0f;
     ui::Rect mChip;
 
@@ -103,6 +114,10 @@ private:
     std::atomic<int>    mKeyboardRequest{0};  // 1 show, -1 hide
     std::atomic_bool    mActionFailed{false}; // from update() to the render thread
     std::atomic_bool    mReady{false};
+    std::atomic<double> mFirstMenuDraw{0.0};
+    std::atomic<double> mPlayersUntil{0.0}; // update() reads the player list until then (the pause menu is open)
+    double              mPlayersRead = 0.0; // client thread only
+    TabListSnapshot     mPlayers;           // guarded by mMutex
 
     // Background worker: reads the world folders and starts server pings (both can wait on storage or DNS).
     std::thread                             mWorker;

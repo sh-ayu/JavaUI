@@ -49,7 +49,7 @@ for text in (b"PLGetModRegistration\0", game.encode() + b"\0", version.encode())
         raise ValueError(f"{text!r} is missing from {lib.name}: rebuild it")
 
 manifest = dict(type="preload-native", name="JavaUI", author="sh-ayu",
-                description="Java-style title, world, server and pause menus with touch controls.",
+                description="Java-style menus with touch controls, loading and disconnect screens, effect icons, sidebar and tooltips.",
                 version=version, minecraft_versions=[game], entry=lib.name,
                 icon="icon.png", overwrite_files=["icon.png", "LICENSE", "THIRD_PARTY_NOTICES.md"],
                 overwrite_folders=[])

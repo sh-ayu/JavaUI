@@ -1,6 +1,7 @@
 // JavaUI for Android: entry point, hooks and layout checks.
 #include "GameAbi.hpp"
 #include "GameData.hpp"
+#include "GameObjects.hpp"
 #include "Log.hpp"
 #include "MenuController.hpp"
 #include "ScreenNames.hpp"
@@ -29,10 +30,13 @@ namespace {
 using Id       = SignatureId;
 using RenderFn = void (*)(void* view, void* context);
 using UpdateFn = bool (*)(void* client, bool, bool);
+using DrawFn   = void* (*)(void* renderer, void* context, void* client, void* owner, int pass, void*); // a custom renderer
 
-RenderFn         renderOriginal = nullptr;
-UpdateFn         updateOriginal = nullptr;
-UpdateFn*        updateSlot     = nullptr;
+RenderFn         renderOriginal  = nullptr;
+DrawFn           effectsOriginal = nullptr;
+DrawFn           tooltipOriginal = nullptr;
+UpdateFn         updateOriginal  = nullptr;
+UpdateFn*        updateSlot      = nullptr;
 bool             renderHooked   = false;
 std::atomic_bool active{false};
 std::atomic_uint inFlight{0};
@@ -64,14 +68,6 @@ bool contextLayoutOk(void* context) {
     return ok;
 }
 
-// Name of the screen a ScreenView shows; empty while it has no root control.
-std::string_view screenName(void* view) {
-    using namespace abi;
-    void* const tree = field<void*>(view, view::kVisualTree);
-    void* const root = tree ? field<void*>(tree, view::kTreeRoot) : nullptr;
-    return root ? std::string_view(field<std::string>(root, view::kControlName)) : std::string_view{};
-}
-
 // Which screens exist and in which order is the first thing to look at when a menu does not appear.
 void logNewScreen(std::string_view name) {
     static std::mutex            mutex;
@@ -88,10 +84,10 @@ void renderDetour(void* view, void* context) {
         renderOriginal(view, context);
         return;
     }
-    auto const name = screenName(view);
+    auto const name = objects::screenName(view);
     auto const kind = classifyView(name);
     logNewScreen(name);
-    if (controller->beforeView(kind, context)) return;
+    if (controller->beforeView(kind, view, context)) return;
     renderOriginal(view, context);
     controller->afterView(kind, context);
 }
@@ -101,6 +97,21 @@ bool updateDetour(void* client, bool first, bool second) {
     bool const result = updateOriginal(client, first, second);
     if (client && active.load(std::memory_order_acquire)) controller->update(client);
     return result;
+}
+
+void* effectsDetour(void* renderer, void* context, void* client, void* owner, int pass, void* extra) {
+    Guard guard;
+    if (active.load(std::memory_order_acquire) && controller->hud().onEffects()) return nullptr;
+    return effectsOriginal(renderer, context, client, owner, pass, extra);
+}
+
+void* tooltipDetour(void* renderer, void* context, void* client, void* owner, int pass, void* extra) {
+    Guard guard;
+    if (active.load(std::memory_order_acquire) && renderer && context && contextLayoutOk(context)
+        && controller->hud().onTooltip(renderer, context, pass)) {
+        return nullptr;
+    }
+    return tooltipOriginal(renderer, context, client, owner, pass, extra);
 }
 
 // ClientInstance::update is replaced in the vtable, as BedrockTools does.
@@ -116,24 +127,16 @@ bool swapUpdateSlot(UpdateFn expected, UpdateFn replacement) {
     return changed;
 }
 
-// Decodes "adrp xN, page; add xN, xN, #offset".
-std::uintptr_t decodeAddress(std::uintptr_t at) {
-    std::uint32_t code[2];
-    std::memcpy(code, reinterpret_cast<void const*>(at), sizeof(code));
-    std::uint32_t const reg = code[0] & 31u;
-    if ((code[0] & 0x9F000000u) != 0x90000000u || (code[1] & 0xFFC00000u) != 0x91000000u || ((code[1] >> 5) & 31u) != reg
-        || (code[1] & 31u) != reg) {
-        return 0;
-    }
-    auto imm = static_cast<std::int64_t>(((code[0] >> 29) & 3u) | ((code[0] >> 3) & 0x1FFFFCu));
-    if (imm >= 0x100000) imm -= 0x200000;
-    return static_cast<std::uintptr_t>(static_cast<std::intptr_t>(at & ~std::uintptr_t{4095}) + imm * 4096)
-         + ((code[1] >> 10) & 4095u);
+bool hookFunction(Id id, void* detour, void** original) {
+    auto const target = resolve(id);
+    if (target && pl::memory::hook(reinterpret_cast<void*>(target), detour, original, pl::memory::HookPriority::Normal) == 0) return true;
+    JAVAUI_LOG(ANDROID_LOG_ERROR, "could not hook %s", signatureName(id).data());
+    return false;
 }
 
 bool installHooks() {
     using namespace abi;
-    auto const vtable = decodeAddress(resolve(Id::ClientInstanceVtableAddress));
+    auto const vtable = objects::decodeAddress(resolve(Id::ClientInstanceVtableAddress));
     if (!vtable) return false;
     auto const* const slots = reinterpret_cast<std::uintptr_t const*>(vtable);
     auto const        same  = [&](std::size_t slot, Id id) { return slots[slot] == resolve(id); };
@@ -154,12 +157,11 @@ bool installHooks() {
         }
     }
     if (!renderHooked) {
-        renderHooked = pl::memory::hook(
-                           reinterpret_cast<void*>(resolve(Id::ScreenViewRender)), reinterpret_cast<void*>(renderDetour),
-                           reinterpret_cast<void**>(&renderOriginal), pl::memory::HookPriority::Normal
-                       )
-                    == 0;
-        if (!renderHooked) JAVAUI_LOG(ANDROID_LOG_ERROR, "could not hook ScreenView::render");
+        renderHooked = hookFunction(Id::ScreenViewRender, reinterpret_cast<void*>(renderDetour), reinterpret_cast<void**>(&renderOriginal));
+        if (renderHooked) { // without these two, only Bedrock's effects and tooltips stay
+            hookFunction(Id::HudMobEffectsRendererRender, reinterpret_cast<void*>(effectsDetour), reinterpret_cast<void**>(&effectsOriginal));
+            hookFunction(Id::HoverTextRendererRender, reinterpret_cast<void*>(tooltipDetour), reinterpret_cast<void**>(&tooltipOriginal));
+        }
     }
     return renderHooked;
 }
@@ -204,13 +206,16 @@ public:
         }
         auto const profile = readProfile(context.configDir());
         if (!isSupported(profile)) return false;
-        if (!resolveAll()) {
-            for (std::size_t i = 0; i < SignatureCount; ++i) {
-                auto const id = static_cast<Id>(i);
-                if (!resolve(id)) JAVAUI_LOG(ANDROID_LOG_ERROR, "signature not found: %s", signatureName(id).data());
-            }
-            return false;
+        resolveAll();
+        bool usable = true;
+        for (std::size_t i = 0; i < SignatureCount; ++i) {
+            auto const id = static_cast<Id>(i);
+            if (resolve(id)) continue;
+            JAVAUI_LOG(ANDROID_LOG_ERROR, "signature not found: %s", signatureName(id).data());
+            usable = usable && !signatureRequired(id);
         }
+        if (!usable) return false;
+        objects::init();
         auto created = std::make_unique<MenuController>();
         // Disabled in the config or held back by the crash guard: the mod stays loaded and does nothing.
         if (!created->init(context.javaVm(), context.configDir(), profile)) return true;

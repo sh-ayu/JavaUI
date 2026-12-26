@@ -142,6 +142,19 @@ private:
 
 // Java's automatic GUI scale: the largest whole pixel scale that leaves at least 320 x 240 units. Whole scales keep
 // the pixel font crisp and give 20-unit buttons the biggest touch area Java's layouts allow.
+// matrix = matrix * T(pivot) * R(degrees, y down) * S(scale) * T(-pivot), column-major 4x4.
+inline void applyPose(float* matrix, float px, float py, float degrees, float scale) noexcept {
+    float const rad = degrees * 0.017453292519943295f;
+    float const a = std::cos(rad) * scale, b = std::sin(rad) * scale;
+    float const tx = px - (a * px - b * py), ty = py - (b * px + a * py);
+    for (int row = 0; row < 4; ++row) {
+        float const c0 = matrix[row], c1 = matrix[4 + row], c3 = matrix[12 + row];
+        matrix[row]      = c0 * a + c1 * b;
+        matrix[4 + row]  = c1 * a - c0 * b;
+        matrix[12 + row] = c0 * tx + c1 * ty + c3;
+    }
+}
+
 struct MenuScale {
     float factor = 1.0f; // menu unit -> Bedrock GUI unit
     float width  = 0.0f; // screen size in menu units

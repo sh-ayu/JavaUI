@@ -10,11 +10,23 @@
 
 namespace javaui::android {
 
+// One pass over a screen: where and how large to draw.
+struct Frame {
+    void*     context;
+    void*     client;
+    abi::Area screen;
+    float     guiScale;
+    MenuScale scale;
+};
+bool readFrame(void* context, Frame& out);
+
 // IRenderer on Bedrock's MinecraftUIRenderContext, called through the context's own vtable.
 // Coordinates are menu units (see MenuScale); `offsetY` moves the whole menu (above the soft keyboard).
 class GameRenderer final : public ui::IRenderer {
 public:
-    GameRenderer(void* context, void* client, abi::Area screen, MenuScale scale, float offsetY);
+    // `nested`: drawing in the middle of one of Bedrock's own screens (a tooltip). The context can save only one
+    // clip area, which that screen may be using, so the clip is left alone; pushClip must not be used then.
+    GameRenderer(void* context, void* client, abi::Area screen, MenuScale scale, float offsetY, bool nested = false);
     ~GameRenderer() override;
     GameRenderer(GameRenderer const&)            = delete;
     GameRenderer& operator=(GameRenderer const&) = delete;
@@ -24,14 +36,10 @@ public:
     void  drawText(ui::Rect const& r, std::string_view text, ui::Color const& c, float scale, ui::TextAlign align, bool shadow)
         override;
     float measureText(std::string_view text, float scale) override;
-    // Rotated text (the title's splash) needs the game's matrix stack, which is not mapped yet: leave it out
-    // rather than draw it straight across the logo.
     void drawTextTransformed(
         float x, float y, float degrees, float scale, ui::Rect const& local, std::string_view text, ui::Color const& c,
         ui::TextAlign align, bool shadow
-    ) override {
-        if (degrees == 0.0f) IRenderer::drawTextTransformed(x, y, degrees, scale, local, text, c, align, shadow);
-    }
+    ) override;
     void  pushClip(ui::Rect const& r) override;
     void  popClip() override;
     bool  drawVanillaTexture(
@@ -53,6 +61,7 @@ private:
     float                   mFactor;
     float                   mOffsetY;
     float                   mSavedTextAlpha;
+    bool                    mNested;
     abi::FontHandleStorage  mFontHandles[2]{};
     bool                    mHasHandles    = false;
     abi::Font*              mFont          = nullptr;

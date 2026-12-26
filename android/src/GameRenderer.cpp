@@ -26,12 +26,29 @@ bool nonAscii(std::string_view s) noexcept {
 
 } // namespace
 
-GameRenderer::GameRenderer(void* context, void* client, Area screen, MenuScale scale, float offsetY)
-: mContext(context), mScreen(screen), mFactor(scale.factor), mOffsetY(offsetY) {
+bool readFrame(void* context, Frame& f) {
+    f.context = context;
+    f.client  = field<void*>(context, context::kClient);
+    if (!f.client) return false;
+    f.screen      = vcall<Area>(context, context::GetFullClippingRectangle);
+    f.guiScale    = vcall<float>(f.client, client::GetGuiScale);
+    float const w = f.screen.x1 - f.screen.x0, h = f.screen.y1 - f.screen.y0;
+    if (!(std::isfinite(w) && std::isfinite(h) && w >= 64.0f && h >= 64.0f && w <= 16384.0f && h <= 16384.0f)) return false;
+    if (!(std::isfinite(f.guiScale) && f.guiScale >= 0.5f && f.guiScale <= 32.0f)) return false;
+    f.scale = computeMenuScale(w, h, f.guiScale);
+    return true;
+}
+
+GameRenderer::GameRenderer(void* context, void* client, Area screen, MenuScale scale, float offsetY, bool nested)
+: mContext(context), mScreen(screen), mFactor(scale.factor), mOffsetY(offsetY), mNested(nested) {
+    // Bedrock's own queued text belongs to its alpha and clip.
+    if (nested) vcall<void, float, std::optional<float>>(context, context::FlushText, 0.0f, std::nullopt);
     mSavedTextAlpha = vcall<float>(context, context::GetTextAlpha);
     vcall<void>(context, context::SetTextAlpha, 1.0f);
-    vcall<void>(context, context::SaveClippingRectangle);
-    vcall<void>(context, context::SetFullClippingRectangle);
+    if (!nested) {
+        vcall<void>(context, context::SaveClippingRectangle);
+        vcall<void>(context, context::SetFullClippingRectangle);
+    }
 
     // FontHandle is returned through x8; the handles keep the fonts alive while we draw.
     auto load = [&](std::size_t slot, FontHandleStorage& out) {
@@ -49,7 +66,7 @@ GameRenderer::~GameRenderer() {
     if (mHasHandles) {
         for (auto& h : mFontHandles) vcall<void>(&h, 0); // complete destructor
     }
-    vcall<void>(mContext, context::RestoreClippingRectangle);
+    if (!mNested) vcall<void>(mContext, context::RestoreClippingRectangle);
     vcall<void>(mContext, context::SetTextAlpha, mSavedTextAlpha);
 }
 
@@ -114,6 +131,39 @@ void GameRenderer::drawText(
     mPendingText = true;
 }
 
+// Text is transformed by the world matrix that is current when it is flushed, so the pose is applied to the top
+// of the camera's matrix stack for one flush.
+void GameRenderer::drawTextTransformed(
+    float x, float y, float degrees, float scale, ui::Rect const& local, std::string_view text, ui::Color const& c,
+    ui::TextAlign align, bool shadow
+) {
+    if (text.empty() || !std::isfinite(x + y + degrees + scale) || !(scale > 0.01f)) return;
+    auto* const screen = field<std::byte*>(mContext, context::kScreen);
+    auto* const camera = screen ? field<std::byte*>(screen, matrix::kCamera) : nullptr;
+    if (!camera) return;
+    auto const  size   = field<std::size_t>(camera, matrix::kSize);
+    auto const  start  = field<std::size_t>(camera, matrix::kStart);
+    auto* const blocks = field<float**>(camera, matrix::kBlocks);
+    // Not a stack we understand: leave the text out rather than draw it straight across the logo.
+    if (!blocks || size == 0 || size > 64 || start > 4096) return;
+    auto const   last  = start + size - 1;
+    float* const block = blocks[last / matrix::kPerBlock];
+    if (!block) return;
+    float* const top = block + last % matrix::kPerBlock * 16;
+
+    flush();
+    float saved[16];
+    std::copy_n(top, 16, saved);
+    Area const pivot = map({x, y, x, y});
+    applyPose(top, pivot.x0, pivot.y0, degrees, scale);
+    field<std::uint8_t>(camera, matrix::kDirty) = 1;
+    // Laid out at scale 1 around the pivot, so the glyphs do not re-snap while the scale animates.
+    drawText({x + local.x0, y + local.y0, x + local.x1, y + local.y1}, text, c, 1.0f, align, shadow);
+    flush();
+    std::copy_n(saved, 16, top);
+    field<std::uint8_t>(camera, matrix::kDirty) = 1;
+}
+
 float GameRenderer::measureText(std::string_view text, float scale) {
     if (text.empty()) return 0.0f;
     float const s    = std::isfinite(scale) ? std::clamp(scale, 0.35f, 3.0f) : 1.0f;
@@ -136,6 +186,7 @@ void GameRenderer::applyClip() {
 }
 
 void GameRenderer::pushClip(ui::Rect const& r) {
+    if (mNested) return;
     flush();
     Area a = finite(r) ? map(r) : Area{};
     // Never outside the screen: the scissor is set in unsigned pixels.

@@ -3,6 +3,7 @@ import socket
 import struct
 import subprocess
 import sys
+from pathlib import Path
 import threading
 
 MAGIC = bytes.fromhex("00ffff00fefefefefdfdfdfd12345678")
@@ -19,4 +20,4 @@ def serve():
 
 
 threading.Thread(target=serve, daemon=True).start()
-sys.exit(subprocess.call([*sys.argv[1:], str(sock.getsockname()[1])]))
+sys.exit(subprocess.call([str(Path(sys.argv[1]).resolve()), *sys.argv[2:], str(sock.getsockname()[1])]))

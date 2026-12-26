@@ -1,5 +1,6 @@
 // Host tests for everything in the Android port that does not need the game.
 #include "GameData.hpp"
+#include "GameState.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "Uri.hpp"
@@ -8,7 +9,11 @@
 #include "core/RakNetPinger.h"
 #include "ui/MenuRouter.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -109,7 +114,12 @@ void testScreens() {
     CHECK(classifyView("globalpause.globalpause_screen") == ViewKind::Ignored);
     CHECK(classifyView("start.start_screen_background_cubemap") == ViewKind::Ignored);
     CHECK(classifyView("") == ViewKind::Ignored);
-    CHECK(classifyView("progress.world_loading_progress_screen") == ViewKind::Other);
+    CHECK(classifyView("progress.world_loading_progress_screen") == ViewKind::Progress);
+    CHECK(classifyView("progress.world_saving_progress_screen") == ViewKind::Progress);
+    CHECK(classifyView("progress.delete_progress_screen") == ViewKind::Other);
+    CHECK(classifyView("store_progress.store_progress_screen") == ViewKind::Other);
+    CHECK(classifyView("disconnect.disconnect_screen") == ViewKind::Disconnect);
+    CHECK(classifyView("disconnect.realms_disconnect_screen") == ViewKind::Other);
     CHECK(classifyView("popup.popup_dialog") == ViewKind::Other);
 }
 
@@ -278,6 +288,242 @@ void testLayoutFits() {
     setUiLang(UiLang::En);
 }
 
+// ---- Memory layouts of the game, built by hand --------------------------------------------------------------------
+
+// Bytes with the game's layout; pointers point into other Blobs. 16-byte aligned like the game's allocations.
+struct Blob {
+    std::vector<std::max_align_t> data;
+    explicit Blob(std::size_t size) : data(size / sizeof(std::max_align_t) + 1) {}
+    std::byte*  at(std::size_t o = 0) { return reinterpret_cast<std::byte*>(data.data()) + o; }
+    template <class T>
+    void put(std::size_t o, T const& v) { std::memcpy(at(o), &v, sizeof(v)); }
+    void ptr(std::size_t o, void const* p) { put(o, p); }
+    void vec(std::size_t o, void const* begin, std::size_t bytes) {
+        ptr(o, begin);
+        ptr(o + 8, static_cast<std::byte const*>(begin) + bytes);
+        ptr(o + 16, static_cast<std::byte const*>(begin) + bytes);
+    }
+    // libc++ std::string; `text` must stay alive when it is longer than 22 bytes.
+    void str(std::size_t o, std::string const& text) {
+        std::memset(at(o), 0, 24);
+        if (text.size() <= 22) {
+            put(o, static_cast<std::uint8_t>(text.size() << 1));
+            std::memcpy(at(o + 1), text.data(), text.size());
+        } else {
+            put(o, static_cast<std::size_t>((text.size() + 16) | 1));
+            put(o + 8, text.size());
+            ptr(o + 16, text.data());
+        }
+    }
+};
+
+std::string const kLong = "a name that does not fit into the short form";
+
+void testStrings() {
+    Blob        b(64);
+    std::string out;
+    b.str(0, "hello");
+    CHECK(state::readString(b.at(), out) && out == "hello");
+    b.str(0, kLong);
+    CHECK(state::readString(b.at(), out) && out == kLong);
+    b.str(0, "");
+    CHECK(state::readString(b.at(), out) && out.empty());
+    b.put(0, std::uint8_t{23 << 1}); // more than fits
+    CHECK(!state::readString(b.at(), out));
+    b.put(0, std::size_t{0x101}); // long form without data
+    b.put(8, std::size_t{5});
+    CHECK(!state::readString(b.at(), out));
+    b.put(8, std::size_t{1} << 40);
+    b.ptr(16, kLong.data());
+    CHECK(!state::readString(b.at(), out));
+}
+
+// A player whose entity has a MobEffectsComponent at packed slot 130 (second page).
+struct EffectsWorld {
+    static constexpr std::uint32_t kEntity = (3u << 18) | 2050u; // generation 3, second sparse page
+    Blob player{0x300}, registry{0x80}, buckets{4 * 8}, nodes{2 * 0x20}, storage{0x80}, sparsePages{16}, sparse{2048 * 4},
+        payloadPages{16}, payload{128 * 0x18}, effects{4 * 0xA0};
+    EffectsWorld() {
+        auto const id = state::componentId("MobEffectsComponent");
+        player.ptr(0x10, registry.at());
+        player.put(0x18, kEntity);
+        registry.vec(0x38, buckets.at(), 4 * 8);
+        registry.vec(0x50, nodes.at(), 2 * 0x20);
+        for (std::size_t i = 0; i < 4; ++i) buckets.put(i * 8, std::size_t{99});
+        buckets.put((id & 3) * 8, std::size_t{1}); // another component first, ours behind it in the same bucket
+        nodes.put(0x20, std::size_t{0});
+        nodes.put(0x28, id ^ 4u);
+        nodes.put(0x00, std::size_t{99});
+        nodes.put(0x08, id);
+        nodes.ptr(0x10, storage.at());
+        storage.vec(0x8, sparsePages.at(), 16);
+        sparsePages.ptr(8, sparse.at());
+        sparse.put(2 * 4, (3u << 18) | 130u);
+        storage.vec(0x50, payloadPages.at(), 16);
+        payloadPages.ptr(8, payload.at());
+        payload.vec(2 * 0x18, effects.at(), 4 * 0xA0);
+        effect(0, 1, 1200, 1, true);  // Speed II
+        effect(1, 19, -1, 0, true);   // Poison, endless
+        effect(2, 0, 0, 0, true);     // unused slot
+        effect(3, 14, 100, 0, false); // Invisibility without an icon
+    }
+    void effect(std::size_t i, std::uint32_t id, std::int32_t ticks, std::int32_t level, bool visible) {
+        effects.put(i * 0xA0, id);
+        effects.put(i * 0xA0 + 4, ticks);
+        effects.put(i * 0xA0 + 0x20, level);
+        effects.put(i * 0xA0 + 0x43, static_cast<std::uint8_t>(visible));
+    }
+};
+
+void testEffects() {
+    EffectsWorld w;
+    auto const   fx = state::readEffects(w.player.at());
+    CHECK(fx.size() == 2);
+    if (fx.size() == 2) {
+        CHECK(fx[0].effectId == 1 && fx[0].durationTick == 1200 && fx[0].amplifier == 1 && fx[0].isBeneficial);
+        CHECK(fx[1].effectId == 19 && fx[1].durationTick == -1 && !fx[1].isBeneficial);
+    }
+    w.sparse.put(2 * 4, (4u << 18) | 130u); // the slot belongs to a later entity now
+    CHECK(state::readEffects(w.player.at()).empty());
+    w.sparse.put(2 * 4, 0xFFFFFFFFu);
+    CHECK(state::readEffects(w.player.at()).empty());
+    w.sparse.put(2 * 4, (3u << 18) | 5000u); // a page that does not exist
+    CHECK(state::readEffects(w.player.at()).empty());
+    w.sparse.put(2 * 4, (3u << 18) | 130u);
+    w.payload.ptr(2 * 0x18 + 8, w.effects.at(0x50)); // not a whole number of effects
+    CHECK(state::readEffects(w.player.at()).empty());
+    w.registry.ptr(0x38, nullptr);
+    CHECK(state::readEffects(w.player.at()).empty());
+    CHECK(state::readEffects(nullptr).empty());
+}
+
+void testSidebar() {
+    Blob controller(0xB00), lines(2 * 0x40), scoreboard(0x100), node1(0x40), node2(0x40), objective(0x80);
+    CHECK(state::readSidebarLines(controller.at()).empty());
+    controller.vec(0xA08, lines.at(), 2 * 0x40);
+    lines.str(0x00, kLong);
+    lines.str(0x20, "42");
+    lines.str(0x40, "Steve");
+    lines.str(0x60, "-7");
+    auto const read = state::readSidebarLines(controller.at());
+    CHECK(read.size() == 2 && read[0].name == kLong && read[0].score == 42 && read[1].name == "Steve" && read[1].score == -7);
+    CHECK(state::readSidebarLines(nullptr).empty());
+
+    std::string title;
+    CHECK(!state::readObjectiveTitle(scoreboard.at(), "sidebar", title));
+    scoreboard.ptr(0x20, node1.at());
+    node1.ptr(0, node2.at());
+    node1.str(0x10, "list");
+    node2.str(0x10, "sidebar");
+    CHECK(!state::readObjectiveTitle(scoreboard.at(), "sidebar", title)); // the slot shows nothing
+    node2.ptr(0x28, objective.at());
+    objective.str(0x58, "Kills");
+    CHECK(state::readObjectiveTitle(scoreboard.at(), "sidebar", title) && title == "Kills");
+}
+
+void testPlayerList() {
+    Blob map(0x40), a(0xD0), b(0xD0);
+    CHECK(state::readPlayerList(map.at()).empty());
+    map.ptr(0x10, a.at());
+    map.put(0x18, std::size_t{2});
+    a.ptr(0, b.at());
+    a.put(0x10, std::uint64_t{0x1});
+    a.str(0x38, "zoe");
+    b.str(0x38, "Alex");
+    b.put(0xC1, std::uint8_t{1});
+    auto const p = state::readPlayerList(map.at());
+    CHECK(p.size() == 2 && p[0].name == "Alex" && p[0].isHost && p[1].name == "zoe" && !p[1].isHost);
+    if (p.size() == 2) CHECK(p[1].defaultSlim && !p[0].defaultSlim && p[1].uuidKey.size() == 32);
+    b.ptr(0, a.at()); // a broken, endless list ends
+    CHECK(state::readPlayerList(map.at()).size() <= 4096);
+    CHECK(state::readPlayerList(nullptr).empty());
+}
+
+void testControls() {
+    Blob       root(0xC0), panel(0xC0), sidebar(0xC0), children(16), inner(16);
+    auto const visible = std::uint16_t{0x001D};
+    for (Blob* c : {&root, &panel, &sidebar}) c->put(0x18, visible);
+    root.str(0x20, "hud.hud_screen");
+    panel.str(0x20, "root_panel");
+    sidebar.str(0x20, "sidebar");
+    root.vec(0x90, children.at(), 16);
+    children.ptr(0, panel.at());
+    panel.vec(0x90, inner.at(), 16);
+    inner.ptr(0, sidebar.at());
+    CHECK(state::findControl(root.at(), "sidebar") == sidebar.at());
+    CHECK(state::findControl(root.at(), "nothing") == nullptr);
+    state::setControlHidden(sidebar.at(), true);
+    CHECK(state::load<std::uint16_t>(sidebar.at(), 0x18) == 0x0011); // only the two visibility bits
+    CHECK(state::findControl(root.at(), "sidebar") == sidebar.at()); // still found while we hide it
+    state::setControlHidden(panel.at(), true);                       // the player hid the HUD
+    CHECK(state::findControl(root.at(), "sidebar") == nullptr);
+    state::setControlHidden(sidebar.at(), false);
+    CHECK(state::load<std::uint16_t>(sidebar.at(), 0x18) == visible);
+    CHECK(state::findControl(nullptr, "x") == nullptr);
+    inner.ptr(0, root.at()); // a loop ends
+    state::setControlHidden(panel.at(), false);
+    CHECK(state::findControl(root.at(), "nothing") == nullptr);
+}
+
+void testDisconnect() {
+    Blob c(0xA40);
+    c.str(0x9E0, "disconnectionScreen.cantConnect");
+    c.str(0xA10, kLong);
+    state::DisconnectTexts t;
+    std::string const      title = "disconnectionScreen.cantConnect"; // Blob::str keeps a pointer
+    c.str(0x9E0, title);
+    CHECK(state::readDisconnect(c.at(), t) && t.title == title && t.message == kLong && !t.accountLink);
+    c.put(0xA28, std::uint8_t{1});
+    CHECK(state::readDisconnect(c.at(), t) && t.accountLink);
+    CHECK(!state::readDisconnect(nullptr, t));
+
+    Menu m;
+    m.ctx.disconnectTitle = "Connection Lost";
+    m.ctx.disconnectBody  = "Kicked for flying";
+    m.router->openScreen(ui::MenuScreenId::Disconnect);
+    auto const r = m.draw();
+    CHECK(r.labels.contains("Connection Lost") && r.labels.contains("Kicked for flying"));
+    m.tap("gui.toMenu");
+    CHECK(m.router->currentScreen() == ui::MenuScreenId::Servers);
+}
+
+void testLoading() {
+    Menu m;
+    m.ctx.loadingKind = ui::LoadingContextKind::World;
+    m.router->openScreen(ui::MenuScreenId::Loading);
+    m.ctx.loadingProgress = 0.5f;
+    CHECK(m.draw().labels.contains(std::string(tr("multiplayer.downloadingTerrain"))));
+    m.ctx.loadingPreparing = true;
+    CHECK(m.draw().labels.contains(std::string(tr("selectWorld.resource_load"))));
+    m.ctx.loadingPreparing = false;
+    m.ctx.loadingKind      = ui::LoadingContextKind::Server;
+    CHECK(!m.draw().labels.contains(std::string(tr("gui.cancel")))); // no callback, no button
+}
+
+void testPose() {
+    // The pivot stays where it is, and 90 degrees (y down) turn right into down.
+    float m[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    auto  const apply = [&](float x, float y, float& ox, float& oy) {
+        ox = m[0] * x + m[4] * y + m[12];
+        oy = m[1] * x + m[5] * y + m[13];
+    };
+    auto const near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+    applyPose(m, 100, 50, 90, 2);
+    float x, y;
+    apply(100, 50, x, y);
+    CHECK(near(x, 100) && near(y, 50));
+    apply(110, 50, x, y);
+    CHECK(near(x, 100) && near(y, 70));
+    // On top of a matrix that already moves and scales: that one is applied afterwards.
+    float n[16]{2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 5, 7, 0, 1};
+    std::memcpy(m, n, sizeof(m));
+    applyPose(m, 100, 50, 0, 1);
+    CHECK(std::equal(m, m + 16, n, near));
+    applyPose(m, 10, 10, -20, 1.5f);
+    apply(10, 10, x, y);
+    CHECK(near(x, 25) && near(y, 27));
+}
+
 void write(fs::path const& p, std::string const& text) {
     fs::create_directories(p.parent_path());
     std::ofstream(p, std::ios::binary) << text;
@@ -391,6 +637,14 @@ int main(int argc, char** argv) {
     testServerForm();
     testLayoutFits();
     testGameData();
+    testStrings();
+    testEffects();
+    testSidebar();
+    testPlayerList();
+    testControls();
+    testDisconnect();
+    testLoading();
+    testPose();
     if (argc > 1) testPing(static_cast<std::uint16_t>(std::atoi(argv[1])));
 #ifndef _WIN32
     testPing(startResponder());
