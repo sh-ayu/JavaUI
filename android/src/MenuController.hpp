@@ -1,10 +1,12 @@
 #pragma once
 
+#include "Clock.hpp"
 #include "GameBridge.hpp"
 #include "GameData.hpp"
 #include "GameRenderer.hpp"
 #include "HudController.hpp"
 #include "LeaveRoute.hpp"
+#include "Presence.hpp"
 #include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
 #include "SavingEnd.hpp"
@@ -32,6 +34,7 @@ namespace javaui::android {
 // Draws the Java title, pause, loading and disconnect screens in place of Bedrock's and turns touches into menu input.
 // render(): the thread that draws the UI. onTouch / onKey / onText: the Android UI thread. update(): client thread.
 class MenuController {
+    static constexpr double kQuitTime  = 5.0;  // a game that is still there after this was not ended
     static constexpr double kTouchHold = 0.25; // touches stay ours this long after the last drawn menu frame
 
 public:
@@ -51,6 +54,8 @@ public:
     // Called before Bedrock opens a route. True: do not open it. Takes no lock: our own actions open routes too.
     bool dropRoute(std::string const& route) noexcept;
     void update(void* client);
+    // Quit Game was pressed in the Java menu and the game is ending. Also works after shutdown().
+    bool quitting() const noexcept { return now() - mQuitAt < kQuitTime; }
 
     bool onTouch(int action, int pointerId, float x, float y);
     bool onKey(int keyCode, unsigned unicode, bool down);
@@ -71,7 +76,10 @@ private:
     bool              onPlayersTap(float x, float y);
     void              drawPlayers(Frame const& f, double now);
     bool              isCovered(double now) const { return now - mLastOther < 0.1; }
-    void              ownTouches(double now) { mTouchUntil = isCovered(now) ? 0.0 : now + kTouchHold; }
+    void              ownTouches(double now) {
+        if (isCovered(now)) mTouchHold.clear();
+        else mTouchHold.mark(now);
+    }
     void              bypassTo(GameAction action, bool temporary);
     void              handleInput(Frame const& f, double now);
     void              drawMenu(Frame const& f, double now);
@@ -107,7 +115,6 @@ private:
 
     // Render thread only.
     ViewKind mMenuKind          = ViewKind::Ignored; // which Bedrock screen the open menu replaces
-    double   mLastMenuView      = -1.0e9;            // last time that Bedrock screen was drawn
     ResumeWatch mResume;                             // the pause screen is closing: draw nothing for it
     double   mBusyUntil         = 0.0; // a world or server was asked for: loading screen until Bedrock's appears
     bool     mTemporaryBypass   = false;
@@ -131,7 +138,9 @@ private:
     float    mOffsetY           = 0.0f;
     ui::Rect mChip;
 
-    std::atomic<double> mTouchUntil{0.0};     // the menu owns new touches until then (steady clock seconds)
+    Presence            mTouchHold;           // marked with every menu frame that owns the touches
+    Presence            mMenuView;            // marked when Bedrock draws the screen that the open menu replaces
+    std::atomic<double> mQuitAt{-1.0e9};      // Quit Game was pressed (steady clock seconds)
     std::atomic<double> mChipUntil{0.0};      // same for the "Java UI" chip on Bedrock's own screens
     std::atomic<float>  mChipPx[4]{};         // chip area in window pixels
     std::atomic_bool    mEditing{false};      // a text box has the focus

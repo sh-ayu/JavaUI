@@ -4,6 +4,7 @@
 #include "GameState.hpp"
 #include "JoinInfo.hpp"
 #include "LeaveRoute.hpp"
+#include "Presence.hpp"
 #include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
 #include "SavingEnd.hpp"
@@ -171,6 +172,25 @@ void testResumeWatch() {
     w.begin(300.0); // the app is in the background for a while
     CHECK(w.onPauseView(300.02, false) == Step::Hide);
     CHECK(w.onPauseView(330.0, false) == Step::None);
+}
+
+void testPresence() {
+    Presence p;
+    CHECK(!p.present(0.1, 0.25)); // no menu yet
+    p.mark(10.0);
+    CHECK(p.present(10.2, 0.25));
+    CHECK(p.present(11.5, 0.25)); // the game stalls right after the first frame: the menu is still on the screen
+    p.onUpdate();
+    CHECK(p.present(11.5, 0.25)); // it goes on and draws the menu again
+    p.mark(11.51);
+    for (int i = 0; i < 100; ++i) p.onUpdate();
+    CHECK(p.present(11.6, 0.25)); // many updates in a short time alone do not close it
+    CHECK(!p.present(11.8, 0.25)); // the game runs without drawing it: closed
+    p.mark(20.0);
+    p.clear(); // a Bedrock screen was opened or lies on top
+    CHECK(!p.present(20.01, 0.25));
+    p.mark(21.0);
+    CHECK(p.present(21.5, 0.25));
 }
 
 void testSavingEnd() {
@@ -883,6 +903,7 @@ int main(int argc, char** argv) {
     testLeaveRoute();
     testResumeWatch();
     testSavingEnd();
+    testPresence();
     testJoinInfo();
     testUri();
     testTouchQueue();

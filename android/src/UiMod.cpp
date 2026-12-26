@@ -89,8 +89,23 @@ void logNewScreen(std::string_view name) {
     }
 }
 
+// The game draws a few more frames after Quit Game, some of them possibly after this mod was stopped. Bedrock's title
+// would show in those. True: leave this view out. Only touches things that outlive stop().
+bool leaveOutWhileQuitting(void* view) {
+    if (!renderHooked || !controller || !controller->quitting() || !view) return false;
+    auto const name = objects::screenName(view);
+    if (classifyView(name) == ViewKind::Ignored) return false;
+    static std::atomic_bool logged{false};
+    if (!logged.exchange(true)) {
+        JAVAUI_LOG(ANDROID_LOG_INFO, "quitting: left out %.*s, mod %s", static_cast<int>(name.size()), name.data(),
+                   active ? "running" : "stopped");
+    }
+    return true;
+}
+
 void renderDetour(void* view, void* context) {
     Guard guard;
+    if (!active.load(std::memory_order_acquire) && leaveOutWhileQuitting(view)) return;
     if (!active.load(std::memory_order_acquire) || !view || !context || !contextLayoutOk(context)) {
         renderOriginal(view, context);
         return;
@@ -98,7 +113,7 @@ void renderDetour(void* view, void* context) {
     auto const name = objects::screenName(view);
     auto const kind = classifyView(name);
     logNewScreen(name);
-    if (controller->beforeView(kind, view, context)) return;
+    if (controller->beforeView(kind, view, context) || leaveOutWhileQuitting(view)) return;
     renderOriginal(view, context);
     controller->afterView(kind, context);
 }
@@ -113,6 +128,10 @@ bool updateDetour(void* client, bool first, bool second) {
 // Reported as opened, so the caller goes on as usual.
 bool pushRouteDetour(void* router, std::string const& route, int mode) {
     Guard guard;
+    if (controller && controller->quitting()) {
+        JAVAUI_LOG(ANDROID_LOG_INFO, "quitting: %s was not opened", route.c_str());
+        return true;
+    }
     if (active.load(std::memory_order_acquire) && controller->dropRoute(route)) return true;
     return pushOriginal(router, route, mode);
 }
@@ -266,6 +285,7 @@ private:
         if (!controller || !active) return true;
         // From here on every hook only forwards to the game.
         active = false;
+        JAVAUI_LOG(ANDROID_LOG_INFO, "stopped");
         if (!drain()) JAVAUI_LOG(ANDROID_LOG_WARN, "a hook was still running after 500 ms");
         controller->shutdown();
         if (updateSlot && swapUpdateSlot(updateDetour, updateOriginal)) updateSlot = nullptr;

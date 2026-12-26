@@ -23,7 +23,7 @@ namespace {
 constexpr double kViewTimeout   = 0.4;  // a Bedrock screen not drawn for this long was closed
 constexpr double kLaunchTimeout = 20.0; // for Bedrock's own progress screen to appear after we asked for a world
 constexpr double kJoinPortAge   = 120.0; // how long an answer about a server's port is used
-constexpr double kJoinHidden    = 6.0;   // Bedrock's joining screen is covered for this long at most
+constexpr double kJoinHidden    = 15.0;  // Bedrock's joining screen is covered for this long at most
 constexpr double kCloseTimeout  = 1.5;  // for Bedrock's disconnect screen to close
 
 // Android KeyEvent codes and the virtual keys MenuRouter understands.
@@ -86,8 +86,8 @@ bool MenuController::init(JavaVM* vm, std::filesystem::path const& configDir, Pr
 
 void MenuController::shutdown() {
     mReady = false;
-    mTouchUntil = 0.0;
-    mChipUntil  = 0.0;
+    mTouchHold.clear();
+    mChipUntil = 0.0;
     {
         std::lock_guard lock(mWorkMutex);
         mWorkStop = true;
@@ -104,7 +104,10 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
     // All of these run under mMutex, inside handleInput().
     ui::MenuCallbacks c;
     c.onPlayClick     = [this] { mBridge.post(ClickSound{}); };
-    c.onQuitGame      = [this] { mBridge.post(QuitGame{}); };
+    c.onQuitGame      = [this] {
+        mQuitAt = now();
+        mBridge.post(QuitGame{});
+    };
     c.onConfigChanged = [this] { saveConfig(); };
     c.onRefreshWorlds = [this] { refreshWorlds(); };
     c.onRefreshServers = [this] { refreshServers(); };
@@ -195,9 +198,9 @@ void MenuController::hideRoot(void* view, bool hide, bool& hidden) {
 
 // Bedrock opened (or came back to) one of the screens we replace.
 void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
-    bool const fresh = kind != mMenuKind || t - mLastMenuView > kViewTimeout;
+    bool const fresh = kind != mMenuKind || !mMenuView.present(t, kViewTimeout);
     mMenuKind        = kind;
-    mLastMenuView    = t;
+    mMenuView.mark(t);
     auto const base  = kind == ViewKind::Pause ? ui::MenuScreenId::Pause : ui::MenuScreenId::Title;
 
     bool const failed = mActionFailed.exchange(false);
@@ -299,7 +302,7 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
         auto const step = mResume.onPauseView(t, mActionFailed.load());
         hideRoot(view, step == ResumeWatch::Step::Hide, mHidePause);
         if (step == ResumeWatch::Step::Hide) {
-            mLastMenuView = -1.0e9; // the next pause starts on its first page
+            mMenuView.clear(); // the next pause starts on its first page
             return false;
         }
         if (step == ResumeWatch::Step::GiveUp) {
@@ -309,8 +312,8 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
             mRouter->setVanillaBypass(true);
             mTemporaryBypass = true; // the next pause is Java's again
             mMenuKind        = kind;
-            mLastMenuView    = t;
-            mTouchUntil      = 0.0;
+            mMenuView.mark(t);
+            mTouchHold.clear();
             mGesture.reset();
         }
     }
@@ -319,7 +322,7 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
 
     if (!isCovered(t)) handleInput(f, t);
     if (mRouter->isVanillaBypass()) { // a button just opened a Bedrock screen: the next finger is Bedrock's
-        mTouchUntil = 0.0;
+        mTouchHold.clear();
         mGesture.reset();
         return false;
     }
@@ -530,6 +533,8 @@ bool MenuController::dropRoute(std::string const& route) noexcept {
 void MenuController::update(void* client) {
     if (!mReady) return;
     double const t = now();
+    mTouchHold.onUpdate();
+    mMenuView.onUpdate();
     if (mGuard.armed() && t - mFirstMenuDraw > kGuardSeconds) mGuard.disarm();
     mHud.update();
     if (t < mPlayersUntil && t - mPlayersRead > 1.0) {
@@ -550,13 +555,16 @@ void MenuController::update(void* client) {
 bool MenuController::onTouch(int action, int pointerId, float x, float y) {
     if (!mReady) return false;
     double const t      = now();
-    bool         active = t < mTouchUntil;
+    bool         active = mTouchHold.present(t, kTouchHold);
+    if (!active && action == kActionDown && t - mTouchHold.last() < 3.0) {
+        JAVAUI_LOG(ANDROID_LOG_INFO, "a touch went to the game, %.2f s after the last Java menu frame", t - mTouchHold.last());
+    }
     if (!active && t < mChipUntil) active = x >= mChipPx[0] && x < mChipPx[2] && y >= mChipPx[1] && y < mChipPx[3];
     return mTouches.offer(action, pointerId, x, y, active);
 }
 
 bool MenuController::onKey(int keyCode, unsigned unicode, bool down) {
-    if (!mReady || now() >= mTouchUntil) return false;
+    if (!mReady || !mTouchHold.present(now(), kTouchHold)) return false;
     KeyInput k;
     switch (keyCode) {
     case kKeyBack:
@@ -577,7 +585,7 @@ bool MenuController::onKey(int keyCode, unsigned unicode, bool down) {
 }
 
 bool MenuController::onText(std::string const& text) {
-    if (!mReady || !mEditing || now() >= mTouchUntil) return false;
+    if (!mReady || !mEditing || !mTouchHold.present(now(), kTouchHold)) return false;
     std::lock_guard lock(mKeyMutex);
     if (mKeys.size() < 64) mKeys.push_back({0, text});
     return true;
