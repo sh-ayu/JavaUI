@@ -50,6 +50,11 @@
 - `Level` の仮想関数は LeviLamina のヘッダー順 +1（一覧 320、アクター 326、スコアボード 365）。
   プレイヤー一覧のノードは UUID +0x10、名前 +0x38、ホスト +0xC1。
 - `DisconnectScreenController`: 題名 +0x9E0、本文 +0xA10、アカウント案内 +0xA28。値は翻訳キーのことがある。
+- `getGuiScale` は `ClientInstance` の186番。185番は `getDeferredLighting` で、BedrockTools の署名はこちらに一致する。
+  最初の版はこれを倍率として読み、直前の計算で残った値で「描けない」と判断して全画面が統合版のままだった（13T の動作とログに一致）。
+- タイトルは設定 `oreui_entry_flow`（ID 0x2E8）が 2 のときだけ新UI（`/main-menu`）になり、それ以外は `start_screen`。
+  起動時に `options.txt` の `oreui_entry_flow_last_known_state` から決まる。13T は 1（旧タイトル）。
+  2 になった端末では、今の差し替えはタイトルに効かない。
 - 行列スタックは `ScreenContext` +0x18 のカメラの +0x48（push は 0x119a46d8）。
 - `_pushRoute` は 0x937e6dc。0x937bc38 は隣にある別の関数。
 

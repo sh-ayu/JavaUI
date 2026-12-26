@@ -250,6 +250,7 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     if (!mRouter->isOpen()) return true; // Return to Game was pressed
 
     if (mFirstMenuDraw == 0.0) {
+        JAVAUI_LOG(ANDROID_LOG_INFO, "first Java menu");
         mFirstMenuDraw = t;
         mGuard.arm();
     }

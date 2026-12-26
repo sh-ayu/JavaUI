@@ -1,6 +1,9 @@
 #include "GameRenderer.hpp"
 
+#include "Log.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace javaui::android {
@@ -33,8 +36,15 @@ bool readFrame(void* context, Frame& f) {
     f.screen      = vcall<Area>(context, context::GetFullClippingRectangle);
     f.guiScale    = vcall<float>(f.client, client::GetGuiScale);
     float const w = f.screen.x1 - f.screen.x0, h = f.screen.y1 - f.screen.y0;
-    if (!(std::isfinite(w) && std::isfinite(h) && w >= 64.0f && h >= 64.0f && w <= 16384.0f && h <= 16384.0f)) return false;
-    if (!(std::isfinite(f.guiScale) && f.guiScale >= 0.5f && f.guiScale <= 32.0f)) return false;
+    bool const    ok = std::isfinite(w) && std::isfinite(h) && w >= 64.0f && h >= 64.0f && w <= 16384.0f && h <= 16384.0f
+                 && std::isfinite(f.guiScale) && f.guiScale >= 0.5f && f.guiScale <= 32.0f;
+    // Without these values nothing is drawn, so say it once each way.
+    static std::atomic_bool logged[2]{};
+    if (!logged[ok].exchange(true)) {
+        JAVAUI_LOG(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "screen %.1f x %.1f, scale %.2f: %s", w, h, f.guiScale,
+                   ok ? "ok" : "not usable, Bedrock's screens are kept");
+    }
+    if (!ok) return false;
     f.scale = computeMenuScale(w, h, f.guiScale);
     return true;
 }

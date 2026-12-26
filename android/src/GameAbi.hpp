@@ -86,7 +86,7 @@ inline constexpr std::size_t Quit                 = 57; // void quit(std::string
 inline constexpr std::size_t GetMinecraftGame     = 58;
 inline constexpr std::size_t GetFontHandle        = 67; // FontHandle (sret)
 inline constexpr std::size_t GetUnicodeFontHandle = 69;
-inline constexpr std::size_t GetGuiScale          = 185;
+inline constexpr std::size_t GetGuiScale          = 186; // 185 is getDeferredLighting
 inline constexpr std::size_t GetCurrentUIRouter   = 213; // OreUI::Router&
 inline constexpr std::size_t PlayUI               = 291; // void playUI(std::string const&, float, float)
 } // namespace client
