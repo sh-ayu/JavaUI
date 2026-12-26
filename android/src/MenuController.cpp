@@ -164,6 +164,7 @@ void MenuController::beginLoading(ui::LoadingContextKind kind, double t) {
     mContext.loadingProgress  = 0.0f;
     mLoadingSince             = t;
     mJoinSent                 = false;
+    mBedrockProgress          = false;
     ++mLoadingId;
     mBusyUntil                = t + kLaunchTimeout;
     mRouter->openScreen(ui::MenuScreenId::Loading);
@@ -251,12 +252,19 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     std::lock_guard lock(mMutex);
     if (kind == ViewKind::Disconnect) return beforeDisconnect(view, context, t);
     if (kind == ViewKind::Progress) {
-        bool const wasHidden = mHideProgress;
-        mHideProgress        = mConfig.menu.replaceLoadingScreen && isLoading(t);
-        if (!mHideProgress) mLastOther = t;
-        // Only hidden: Bedrock's screen must keep running, it is what moves the start of the world along.
+        bool const  ours = mConfig.menu.replaceLoadingScreen && isLoading(t);
         void* const root = objects::rootControl(view);
-        if (root && (mHideProgress || wasHidden)) state::setControlHidden(root, mHideProgress);
+        if (ours && !mBedrockProgress && root && state::hasPopup(root)) {
+            JAVAUI_LOG(ANDROID_LOG_INFO, "Bedrock's loading screen asks something; showing it");
+            mBedrockProgress = true;
+        }
+        // Only hidden: Bedrock's screen must keep running, it is what moves the start of the world along.
+        mHideProgress = ours && !mBedrockProgress && root && mProgressHider.hide(root);
+        if (!mHideProgress) {
+            if (root) mProgressHider.restore(root);
+            mLastOther = t;
+            if (ours) mBusyUntil = std::max(mBusyUntil, t + 5.0);
+        }
         return false;
     }
     // Bedrock draws its title below the disconnect screen; ours covers both.

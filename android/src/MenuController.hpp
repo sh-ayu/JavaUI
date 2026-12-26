@@ -5,6 +5,7 @@
 #include "GameRenderer.hpp"
 #include "HudController.hpp"
 #include "LeaveRoute.hpp"
+#include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
@@ -112,6 +113,8 @@ private:
     double   mLastOther         = -1.0e9; // last time a Bedrock dialog or other screen was drawn: it gets the touches
     double   mLoadingSince      = 0.0;
     bool     mHideProgress      = false;  // Bedrock's progress panel is hidden in this frame and ours goes on top
+    bool     mBedrockProgress   = false;  // it asked the player something: the rest of this join is shown by Bedrock
+    state::ProgressHider mProgressHider;
     bool     mHidePause         = false;  // Bedrock's pause screen is closing, drawn hidden
     bool     mHideDisconnect    = false;  // same for its disconnect screen
     bool     mWasInWorld        = false;  // since the last title screen: a disconnect now is "Connection Lost"

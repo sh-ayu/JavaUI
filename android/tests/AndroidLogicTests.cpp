@@ -4,6 +4,7 @@
 #include "GameState.hpp"
 #include "JoinInfo.hpp"
 #include "LeaveRoute.hpp"
+#include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
@@ -538,6 +539,59 @@ void testControls() {
     CHECK(state::findControl(root.at(), "nothing") == nullptr);
 }
 
+void testProgressScreen() {
+    // root > [background, content > [icon (hidden by the game), title, panel > bar, factory]]
+    Blob root(0xC0), background(0xC0), content(0xC0), icon(0xC0), title(0xC0), panel(0xC0), bar(0xC0), factory(0xC0), dialog(0xC0);
+    Blob inRoot(32), inContent(64), inPanel(16), inFactory(16);
+    auto const visible = std::uint16_t{0x001D}, hidden = std::uint16_t{0x0011};
+    for (Blob* c : {&root, &background, &content, &title, &panel, &bar, &factory, &dialog}) c->put(0x18, visible);
+    icon.put(0x18, hidden);
+    root.str(0x20, "progress.world_loading_progress_screen");
+    background.str(0x20, "background");
+    content.str(0x20, "content");
+    icon.str(0x20, "mobile_data_icon");
+    title.str(0x20, "title_panel_content");
+    panel.str(0x20, "world_modal_progress_panel");
+    bar.str(0x20, "bar");
+    factory.str(0x20, "popup_dialog_factory");
+    dialog.str(0x20, "resource_pack_download_server_required");
+    root.vec(0x90, inRoot.at(), 32);
+    inRoot.ptr(0, background.at());
+    inRoot.ptr(16, content.at());
+    content.vec(0x90, inContent.at(), 64);
+    inContent.ptr(0, icon.at());
+    inContent.ptr(16, title.at());
+    inContent.ptr(32, panel.at());
+    inContent.ptr(48, factory.at());
+    panel.vec(0x90, inPanel.at(), 16);
+    inPanel.ptr(0, bar.at());
+    auto const flags = [](Blob& c) { return state::load<std::uint16_t>(c.at(), 0x18); };
+
+    state::ProgressHider hider;
+    CHECK(!state::hasPopup(root.at()));
+    CHECK(hider.hide(root.at()));
+    CHECK(flags(background) == hidden && flags(title) == hidden && flags(panel) == hidden);
+    CHECK(flags(root) == visible && flags(content) == visible && flags(factory) == visible); // a dialog can appear
+    title.put(0x18, visible); // the game shows it again
+    CHECK(hider.hide(root.at()) && flags(title) == hidden);
+
+    factory.vec(0x90, inFactory.at(), 16);
+    inFactory.ptr(0, dialog.at());
+    CHECK(state::hasPopup(root.at()));
+    hider.restore(root.at());
+    CHECK(flags(background) == visible && flags(title) == visible && flags(panel) == visible);
+    CHECK(flags(icon) == hidden); // the game's own choice
+    CHECK(flags(dialog) == visible);
+
+    factory.str(0x20, "other"); // no factory: nothing is hidden
+    CHECK(!hider.hide(root.at()) && flags(title) == visible);
+    CHECK(state::hasPopup(root.at())); // but the dialog is known by its name, too
+    CHECK(!hider.hide(nullptr) && !state::hasPopup(nullptr));
+    inPanel.ptr(0, root.at()); // a loop ends
+    dialog.str(0x20, "x");
+    CHECK(!state::hasPopup(root.at()));
+}
+
 void testDisconnect() {
     Blob c(0xA40);
     c.str(0x9E0, "disconnectionScreen.cantConnect");
@@ -781,6 +835,7 @@ int main(int argc, char** argv) {
     testSidebar();
     testPlayerList();
     testControls();
+    testProgressScreen();
     testDisconnect();
     testLoading();
     testPose();
