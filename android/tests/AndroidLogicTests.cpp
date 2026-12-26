@@ -2,6 +2,7 @@
 #include "GameData.hpp"
 #include "GameIcons.hpp"
 #include "GameState.hpp"
+#include "JoinInfo.hpp"
 #include "LeaveRoute.hpp"
 #include "ResumeWatch.hpp"
 #include "ScreenNames.hpp"
@@ -168,6 +169,31 @@ void testResumeWatch() {
     w.begin(300.0); // the app is in the background for a while
     CHECK(w.onPauseView(300.02, false) == Step::Hide);
     CHECK(w.onPauseView(330.0, false) == Step::None);
+}
+
+void testJoinInfo() {
+    auto const r = parseJoinInfo(R"({"name":"\u00a7bA","protocol":2259,"version":"1.26.70","level":"B","players":7,"maxPlayers":25,"gameType":1})");
+    CHECK(r && r->state == ServerPingResult::State::Online);
+    CHECK(r && r->motdLine1 == "\xC2\xA7" "bA" && r->motdLine2 == "B" && r->versionName == "1.26.70");
+    CHECK(r && r->onlinePlayers == 7 && r->maxPlayers == 25);
+    CHECK(!parseJoinInfo("<html>"));
+    CHECK(!parseJoinInfo("[1]"));
+    CHECK(!parseJoinInfo(R"({"error":"not found"})"));
+    CHECK(!parseJoinInfo(R"({"protocol":"x"})"));
+    auto const odd = parseJoinInfo(R"({"protocol":1,"name":5,"players":-3,"maxPlayers":1e30})");
+    CHECK(odd && odd->motdLine1.empty() && odd->onlinePlayers == 0 && odd->maxPlayers == 1000000000);
+
+    CHECK(httpOkBody("HTTP/1.1 200 OK\r\nA: b\r\n\r\n{\"a\":1}") == "{\"a\":1}");
+    CHECK(httpOkBody("HTTP/1.1 200 OK\r\n\r\n7\r\n{\"a\":1}\r\n0\r\n\r\n") == "{\"a\":1}");
+    CHECK(!httpOkBody("HTTP/1.1 426 Upgrade\r\n\r\n{}"));
+    CHECK(!httpOkBody("HTTP/1.0 200"));
+    CHECK(!httpOkBody("\x15\x03\x01"));
+    CHECK(!httpOkBody(""));
+
+    CHECK(isHostName("example.net") && !isHostName("192.168.1.2") && !isHostName("[::1]"));
+    CHECK(chooseJoinPort(19132, false, true) == 443);    // behind Cloudflare
+    CHECK(chooseJoinPort(19132, true, true) == 19132);   // Hive: both answer
+    CHECK(chooseJoinPort(19132, false, false) == 19132); // nothing answers: the game says why
 }
 
 void testUri() {
@@ -741,6 +767,7 @@ int main(int argc, char** argv) {
     testScreens();
     testLeaveRoute();
     testResumeWatch();
+    testJoinInfo();
     testUri();
     testTouchQueue();
     testGesture();

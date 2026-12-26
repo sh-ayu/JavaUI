@@ -22,6 +22,7 @@ namespace {
 
 constexpr double kViewTimeout   = 0.4;  // a Bedrock screen not drawn for this long was closed
 constexpr double kLaunchTimeout = 20.0; // for Bedrock's own progress screen to appear after we asked for a world
+constexpr double kJoinPortAge   = 120.0; // how long an answer about a server's port is used
 constexpr double kCloseTimeout  = 1.5;  // for Bedrock's disconnect screen to close
 
 // Android KeyEvent codes and the virtual keys MenuRouter understands.
@@ -35,6 +36,7 @@ bool MenuController::init(JavaVM* vm, std::filesystem::path const& configDir, Pr
         JAVAUI_LOG(ANDROID_LOG_ERROR, "the game's JNI entry points were not found");
         return false;
     }
+    mVm = vm;
     std::error_code ec;
     std::filesystem::create_directories(configDir, ec);
     mConfigPath   = configDir / "config.json";
@@ -124,14 +126,15 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
     c.onConnectServer = [this](SavedServer const& s) {
         if (!connectServerQuery(s.host, s.port)) return; // stays on the form / list
         beginLoading(ui::LoadingContextKind::Server, now());
-        mBridge.post(ConnectServer{s.host, s.port});
+        joinServer(s);
     };
     // Back also cancels Bedrock's own joining screen. That screen is visible again from now on, so its own Cancel
     // is there if the game does not take ours.
     c.onCancelJoin = [this] {
         mBusyUntil = 0.0;
+        ++mLoadingId;
         mRouter->openScreen(ui::MenuScreenId::Servers);
-        mBridge.post(Back{});
+        if (mJoinSent) mBridge.post(Back{});
     };
     // The router has already switched itself to bypass when these are called.
     c.onOpenVanillaUi          = [this] {
@@ -160,6 +163,8 @@ void MenuController::beginLoading(ui::LoadingContextKind kind, double t) {
     mContext.loadingPreparing = kind == ui::LoadingContextKind::World; // until Bedrock's progress screen appears
     mContext.loadingProgress  = 0.0f;
     mLoadingSince             = t;
+    mJoinSent                 = false;
+    ++mLoadingId;
     mBusyUntil                = t + kLaunchTimeout;
     mRouter->openScreen(ui::MenuScreenId::Loading);
 }
@@ -443,6 +448,7 @@ void MenuController::handleInput(Frame const& f, double t) {
             mPlayersOpen = false;
         } else if (k.vk == kVkEscape && mRouter->currentScreen() == ui::MenuScreenId::Loading) {
             mBusyUntil = 0.0; // Back gives up waiting
+            ++mLoadingId;
         } else {
             mRouter->onKeyDown(k.vk, false, t, mContext);
         }
@@ -572,6 +578,52 @@ void MenuController::refreshServers() {
     mWorkWake.notify_one();
 }
 
+// Blocks. The controller is never destroyed, so the threads below may outlive a disabled mod.
+JoinProbe MenuController::probe(SavedServer const& server) {
+    if (!connectServerQuery(server.host, server.port)) return {std::nullopt, server.port}; // not a host name
+    auto            result = probeServer(mVm, server.host, server.port);
+    std::lock_guard lock(mJoinMutex);
+    mJoinPorts[RakNetPinger::makeKey(server.host, server.port)] = {result.port, now()};
+    return result;
+}
+
+// Servers without RakNet, for the list. It also makes joining them immediate.
+void MenuController::probeServers(std::vector<SavedServer> servers) {
+    if (servers.empty() || mProbing.exchange(true)) return;
+    std::thread([this, list = std::move(servers)] {
+        for (std::size_t i = 0; mReady && i < list.size();) {
+            std::vector<std::thread> jobs;
+            for (; i < list.size() && jobs.size() < 6; ++i) {
+                jobs.emplace_back([this, &server = list[i]] {
+                    if (auto const r = probe(server); r.status) mPinger.setBedrockStatus(server.host, server.port, *r.status);
+                });
+            }
+            for (auto& job : jobs) job.join();
+        }
+        mProbing = false;
+    }).detach();
+}
+
+// Under mMutex.
+void MenuController::joinServer(SavedServer const& server) {
+    {
+        std::lock_guard lock(mJoinMutex);
+        auto const      it = mJoinPorts.find(RakNetPinger::makeKey(server.host, server.port));
+        if (it != mJoinPorts.end() && now() - it->second.asked < kJoinPortAge) {
+            mJoinSent = true;
+            mBridge.post(ConnectServer{server.host, it->second.port});
+            return;
+        }
+    }
+    std::thread([this, server, id = mLoadingId] {
+        auto const      port = probe(server).port;
+        std::lock_guard lock(mMutex);
+        if (!mReady || id != mLoadingId) return; // cancelled, or something else was started
+        mJoinSent = true;
+        mBridge.post(ConnectServer{server.host, port});
+    }).detach();
+}
+
 void MenuController::workLoop() {
     for (;;) {
         bool                                    scan = false;
@@ -584,7 +636,10 @@ void MenuController::workLoop() {
             ping.swap(mPingWanted);
         }
         try {
-            if (ping) mPinger.pingAllAsync(*ping);
+            if (ping) {
+                mPinger.pingAllAsync(*ping);
+                probeServers(std::move(*ping));
+            }
             if (scan && !mGameData.empty()) {
                 auto            worlds = WorldScanner::scanDirectory(mGameData / "minecraftWorlds");
                 std::lock_guard lock(mMutex);

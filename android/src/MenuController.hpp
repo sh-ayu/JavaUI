@@ -12,6 +12,7 @@
 #include "core/RakNetPinger.h"
 #include "core/TabListModel.h"
 #include "ui/MenuRouter.h"
+#include "JoinProbe.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace javaui::android {
@@ -76,6 +78,9 @@ private:
     void              refreshWorlds();
     void              refreshServers();
     void              workLoop();
+    void              joinServer(SavedServer const& server);
+    void              probeServers(std::vector<SavedServer> servers);
+    JoinProbe         probe(SavedServer const& server);
     void              saveConfig();
 
     std::mutex                      mMutex; // router, config and everything the render thread shares with callbacks
@@ -86,6 +91,7 @@ private:
     RakNetPinger                    mPinger;
     std::unique_ptr<ui::MenuRouter> mRouter;
     GameBridge                      mBridge;
+    JavaVM*                         mVm = nullptr;
     LeaveRoute                      mLeaveRoute;
     HudController                   mHud;
     CrashGuard                      mGuard;
@@ -112,6 +118,8 @@ private:
     double   mLastDisconnect    = -1.0e9; // last time Bedrock's disconnect screen was drawn
     double   mDisconnectLeft    = 0.0;    // when the button of ours was pressed
     bool     mKeepDisconnect    = false;  // this one is left to Bedrock
+    unsigned mLoadingId         = 0;      // counts what was asked for, so that a late answer cannot start an old join
+    bool     mJoinSent          = false;  // Bedrock knows about the server join
     bool     mPlayersOpen       = false;  // the player list is shown instead of the pause menu
     ui::Rect mPlayersButton;
     float    mOffsetY           = 0.0f;
@@ -128,6 +136,15 @@ private:
     std::atomic<double> mPlayersUntil{0.0}; // update() reads the player list until then (the pause menu is open)
     double              mPlayersRead = 0.0; // client thread only
     TabListSnapshot     mPlayers;           // guarded by mMutex
+
+    // Where servers can be joined, by RakNetPinger::makeKey.
+    struct JoinPort {
+        std::uint16_t port;
+        double        asked;
+    };
+    std::mutex                                mJoinMutex;
+    std::unordered_map<std::string, JoinPort> mJoinPorts;
+    std::atomic_bool                          mProbing{false};
 
     // Background worker: reads the world folders and starts server pings (both can wait on storage or DNS).
     std::thread                             mWorker;

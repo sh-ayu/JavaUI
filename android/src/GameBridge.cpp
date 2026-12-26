@@ -1,6 +1,7 @@
 #include "GameBridge.hpp"
 
 #include "GameAbi.hpp"
+#include "Jni.hpp"
 #include "Log.hpp"
 #include "ScreenNames.hpp"
 #include "Signatures.hpp"
@@ -10,29 +11,6 @@
 
 namespace javaui::android {
 namespace {
-
-// JNIEnv for the current thread; attaches (and detaches again) a thread the VM does not know yet.
-class Env {
-public:
-    explicit Env(JavaVM* vm) : mVm(vm) {
-        if (!vm) return;
-        if (vm->GetEnv(reinterpret_cast<void**>(&mEnv), JNI_VERSION_1_6) == JNI_EDETACHED) {
-            mAttached = vm->AttachCurrentThread(&mEnv, nullptr) == JNI_OK;
-            if (!mAttached) mEnv = nullptr;
-        }
-    }
-    ~Env() {
-        if (mAttached) mVm->DetachCurrentThread();
-    }
-    Env(Env const&)            = delete;
-    Env& operator=(Env const&) = delete;
-    JNIEnv* get() const noexcept { return mEnv; }
-
-private:
-    JavaVM* mVm;
-    JNIEnv* mEnv      = nullptr;
-    bool    mAttached = false;
-};
 
 // The stack Bedrock's screens are on. Client thread only; the pointer must not be kept.
 void* sceneStack(void* client) {
@@ -175,7 +153,7 @@ bool GameBridge::perform(void* client, GameAction const& action) {
                 auto const query = connectServerQuery(a.host, a.port);
                 auto const known = resolve(SignatureId::ClientInstanceConnectToServer);
                 if (query && known && slotAddress(client, client::ConnectToServer) == known) {
-                    JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server");
+                    JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server, port %u", unsigned{a.port});
                     vcall<void, std::string const&, int>(client, client::ConnectToServer, a.host, a.port);
                     return true;
                 }
