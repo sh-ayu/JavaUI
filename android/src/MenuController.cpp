@@ -176,6 +176,14 @@ void MenuController::applyLanguage() {
     setUiLang(uiLangFromCode(code.empty() ? mDeviceLanguage : code));
 }
 
+// A screen that is closing must still be drawn by Bedrock: its closing waits for that (13T: without it the pause screen
+// stayed until it was drawn again). Hidden, so that nothing of it shows.
+void MenuController::hideRoot(void* view, bool hide, bool& hidden) {
+    if (!hide && !hidden) return;
+    if (void* const root = objects::rootControl(view)) state::setControlHidden(root, hide);
+    hidden = hide;
+}
+
 // Bedrock opened (or came back to) one of the screens we replace.
 void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
     bool const fresh = kind != mMenuKind || t - mLastMenuView > kViewTimeout;
@@ -258,9 +266,10 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     if (kind == ViewKind::Title && !inWorld) mWasInWorld = false;
     if (kind == ViewKind::Pause && mResume.active()) {
         auto const step = mResume.onPauseView(t, mActionFailed.load());
+        hideRoot(view, step == ResumeWatch::Step::Hide, mHidePause);
         if (step == ResumeWatch::Step::Hide) {
             mLastMenuView = -1.0e9; // the next pause starts on its first page
-            return true;
+            return false;
         }
         if (step == ResumeWatch::Step::GiveUp) {
             JAVAUI_LOG(ANDROID_LOG_WARN, "the pause screen did not close; showing Bedrock's");
@@ -345,6 +354,7 @@ bool MenuController::beforeDisconnect(void* view, void* context, double t) {
         JAVAUI_LOG(ANDROID_LOG_WARN, "Bedrock's disconnect screen did not close; showing it");
         mKeepDisconnect = true;
     }
+    hideRoot(view, !mKeepDisconnect && mDisconnectLeft > 0.0, mHideDisconnect);
     Frame f;
     if (mKeepDisconnect || !readFrame(context, f)) {
         mLastOther = t;
@@ -359,7 +369,7 @@ bool MenuController::beforeDisconnect(void* view, void* context, double t) {
     }
     drawMenu(f, t);
     ownTouches(t);
-    return true;
+    return !mHideDisconnect;
 }
 
 void MenuController::afterView(ViewKind kind, void* context) {

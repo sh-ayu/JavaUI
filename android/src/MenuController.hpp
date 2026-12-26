@@ -59,6 +59,7 @@ private:
     };
     ui::MenuCallbacks makeCallbacks();
     void              enterMenu(ViewKind kind, double now, bool inWorld);
+    static void       hideRoot(void* view, bool hide, bool& hidden);
     void              beginLoading(ui::LoadingContextKind kind, double now);
     bool              isLoading(double now) const;
     void              drawLoading(void* context, double now);
@@ -105,6 +106,8 @@ private:
     double   mLastOther         = -1.0e9; // last time a Bedrock dialog or other screen was drawn: it gets the touches
     double   mLoadingSince      = 0.0;
     bool     mHideProgress      = false;  // Bedrock's progress panel is hidden in this frame and ours goes on top
+    bool     mHidePause         = false;  // Bedrock's pause screen is closing, drawn hidden
+    bool     mHideDisconnect    = false;  // same for its disconnect screen
     bool     mWasInWorld        = false;  // since the last title screen: a disconnect now is "Connection Lost"
     double   mLastDisconnect    = -1.0e9; // last time Bedrock's disconnect screen was drawn
     double   mDisconnectLeft    = 0.0;    // when the button of ours was pressed

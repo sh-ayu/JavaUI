@@ -1,4 +1,5 @@
 // JavaUI for Android: entry point, hooks and layout checks.
+#include "Clock.hpp"
 #include "GameAbi.hpp"
 #include "GameData.hpp"
 #include "GameObjects.hpp"
@@ -20,7 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <set>
+#include <map>
 #include <string>
 #include <thread>
 
@@ -70,12 +71,20 @@ bool contextLayoutOk(void* context) {
     return ok;
 }
 
-// Which screens exist and in which order is the first thing to look at when a menu does not appear.
+// Which screens open and in which order is the first thing to look at when a menu does not appear or a join hangs.
 void logNewScreen(std::string_view name) {
-    static std::mutex            mutex;
-    static std::set<std::string> seen;
-    std::lock_guard              lock(mutex);
-    if (seen.size() < 64 && seen.emplace(name).second) {
+    static std::mutex                                 mutex;
+    static std::map<std::string, double, std::less<>> lastSeen;
+    double const                                      t = now();
+    std::lock_guard                                   lock(mutex);
+    auto it = lastSeen.find(name);
+    if (it == lastSeen.end()) {
+        if (lastSeen.size() >= 64) return;
+        it = lastSeen.emplace(name, -1.0e9).first;
+    }
+    bool const opened = t - it->second > 1.0;
+    it->second        = t;
+    if (opened) {
         JAVAUI_LOG(ANDROID_LOG_INFO, "screen: %.*s", static_cast<int>(name.size()), name.data());
     }
 }

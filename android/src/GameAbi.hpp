@@ -99,6 +99,7 @@ inline constexpr std::size_t GetGuiScale          = 186; // 185 is getDeferredLi
 inline constexpr std::size_t GetCurrentSceneStack = 212; // NonOwnerPointer<ISceneStack> (sret)
 inline constexpr std::size_t GetCurrentUIRouter   = 213; // OreUI::Router&
 inline constexpr std::size_t PlayUI               = 291; // void playUI(std::string const&, float, float)
+inline constexpr std::size_t ConnectToServer      = 406; // void connectToThirdPartyServer(std::string const&, int)
 } // namespace client
 
 namespace stack { // SceneStack vtable

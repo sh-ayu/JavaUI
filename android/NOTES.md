@@ -24,7 +24,9 @@
 - 描画は `MinecraftUIRenderContext` 自身の vtable 経由。番号は `GameAbi.hpp`。シグネチャのある4か所が
   一致しなければ何も描かない。
 - ゲームへの指示はキューに積み、`ClientInstance::update` で実行する。
-  - ワールド起動・サーバー接続: 公開JNI関数 `nativeProcessIntentUriQuery("connect", query)`
+  - ワールド起動: 公開JNI関数 `nativeProcessIntentUriQuery("connect", query)`
+  - サーバー接続: `ClientInstance` 406番 `connectToThirdPartyServer`（Windows 版と同じ関数。26.60 のヘッダー順とは位置が違う）。
+    署名と一致しなければ上の JNI 関数を使う。その場合は統合版の確認ダイアログ（`user_confirm_dialog_screen`）が毎回出る。
   - ゲームに戻る: 画面スタックの `schedulePopScreen(1)`（Windows 版と同じ）。一番上が `pause_screen` のときだけ。
     1秒たっても閉じない、または断られたら、統合版のポーズ画面を出す（`ResumeWatch.hpp`）。次のポーズは Java 版に戻る。
   - 接続のキャンセルと切断画面を閉じる: 公開JNI関数 `nativeBackPressed`（下の理由で、閉じる保証はない）
@@ -66,6 +68,8 @@
   どちらも `_pushRoute` を通るので、Java 版の「保存してタイトルへ」の後の最初の `/play` だけを止める（`LeaveRoute.hpp`）。
 - `nativeBackPressed` はキー 0 の押下と解放を入れるだけで、画面が閉じる保証はない。13T ではアプリ切替から戻った後、
   「ゲームに戻る」が10回とも効かなかった（2026-12-26 17:48。通常のポーズだけでの記録はなく、キーが効かない理由は未特定）。
+- 画面を閉じる予約は、その画面を統合版が描かないと進まない（13T 2026-12-26 18:27。隠している間は閉じず、統合版の画面を
+  出した直後に閉じた）。閉じる間は、見えなくしたうえで統合版に描かせる（`MenuController::hideRoot`）。
 - `ClientInstance` 212番が `getCurrentSceneStack`（本体の 0x937abc8 が、これに続けて `pushScreen` = 26番を呼ぶ）。`SceneStack` の
   vtable は 0x13ad0508 で、番号は LeviLamina のヘッダー順 +1。使う前に短い2つの関数の命令を照合する。
 - `game_language` は、ゲーム内で言語を選ぶまで空。その場合は端末の言語を使う。

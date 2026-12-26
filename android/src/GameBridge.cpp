@@ -173,7 +173,14 @@ bool GameBridge::perform(void* client, GameAction const& action) {
             },
             [&](ConnectServer const& a) {
                 auto const query = connectServerQuery(a.host, a.port);
-                JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server: %s", query ? "ok" : "address refused");
+                auto const known = resolve(SignatureId::ClientInstanceConnectToServer);
+                if (query && known && slotAddress(client, client::ConnectToServer) == known) {
+                    JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server");
+                    vcall<void, std::string const&, int>(client, client::ConnectToServer, a.host, a.port);
+                    return true;
+                }
+                // The deep link asks the player for confirmation first.
+                JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server through the deep link: %s", query ? "ok" : "address refused");
                 return query && openUri("connect", *query);
             },
             [&](ClosePause const&) { return closePause(client); },

@@ -1,7 +1,7 @@
 // Signature scanning for libminecraftpe.so (Minecraft Bedrock 1.26.71.1, arm64-v8a).
 // The scanner and most byte patterns are adapted from BedrockTools (MIT, Copyright (c) 2026
 // RadiantByte, https://github.com/QYCottage/BedrockTools) through Neat for Android.
-// RouterPushRoute, HudScreenControllerTick, HudSidebarUpdate and DisconnectScreenControllerCtor were made for JavaUI. See THIRD_PARTY_NOTICES.md.
+// RouterPushRoute, HudScreenControllerTick, HudSidebarUpdate, DisconnectScreenControllerCtor and ClientInstanceConnectToServer were made for JavaUI. See THIRD_PARTY_NOTICES.md.
 #pragma once
 
 #include <cstddef>
@@ -28,6 +28,7 @@ enum class SignatureId : std::uint16_t {
     DisconnectScreenControllerCtor, // sets the controller's vtable
     HoverTextRendererRender,       // render(MinecraftUIRenderContext&, client, owner, pass) - hooked
     HudMobEffectsRendererRender,   // same signature - hooked
+    ClientInstanceConnectToServer, // connectToThirdPartyServer(std::string const&, int)
     Count
 };
 
