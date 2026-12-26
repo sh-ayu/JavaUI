@@ -23,11 +23,13 @@ struct ConnectServer {
     std::string   host;
     std::uint16_t port;
 };
-struct Resume {};
+struct ClosePause {};   // what the Windows version does for "Return to Game"
+struct ReportScreens {}; // for the log, when the pause screen did not close
+struct Back {};         // Android's back key
 struct LeaveWorld {};
 struct QuitGame {};
 struct ClickSound {};
-using GameAction = std::variant<OpenRoute, LaunchWorld, ConnectServer, Resume, LeaveWorld, QuitGame, ClickSound>;
+using GameAction = std::variant<OpenRoute, LaunchWorld, ConnectServer, ClosePause, ReportScreens, Back, LeaveWorld, QuitGame, ClickSound>;
 
 class GameBridge {
 public:

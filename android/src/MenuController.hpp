@@ -5,6 +5,7 @@
 #include "GameRenderer.hpp"
 #include "HudController.hpp"
 #include "LeaveRoute.hpp"
+#include "ResumeWatch.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "core/JavaUIConfig.h"
@@ -98,7 +99,7 @@ private:
     // Render thread only.
     ViewKind mMenuKind          = ViewKind::Ignored; // which Bedrock screen the open menu replaces
     double   mLastMenuView      = -1.0e9;            // last time that Bedrock screen was drawn
-    double   mResumeUntil       = 0.0; // the pause screen is closing: draw nothing for it
+    ResumeWatch mResume;                             // the pause screen is closing: draw nothing for it
     double   mBusyUntil         = 0.0; // a world or server was asked for: loading screen until Bedrock's appears
     bool     mTemporaryBypass   = false;
     double   mLastOther         = -1.0e9; // last time a Bedrock dialog or other screen was drawn: it gets the touches

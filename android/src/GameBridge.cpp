@@ -2,6 +2,7 @@
 
 #include "GameAbi.hpp"
 #include "Log.hpp"
+#include "ScreenNames.hpp"
 #include "Signatures.hpp"
 #include "Uri.hpp"
 
@@ -32,6 +33,40 @@ private:
     JNIEnv* mEnv      = nullptr;
     bool    mAttached = false;
 };
+
+// The stack Bedrock's screens are on. Client thread only; the pointer must not be kept.
+void* sceneStack(void* client) {
+    using namespace abi;
+    void* const s = vcall<NonOwnerPointer<void>>(client, client::GetCurrentSceneStack).get();
+    if (!s) return nullptr;
+    auto const code = [s](std::size_t slot) { return *reinterpret_cast<std::uint32_t const*>(slotAddress(s, slot)); };
+    if (code(stack::GetSize) == stack::kGetSizeCode && code(stack::GetScheduledPopCount) == stack::kGetScheduledPopCountCode) return s;
+    JAVAUI_LOG(ANDROID_LOG_ERROR, "unexpected scene stack layout");
+    return nullptr;
+}
+
+void logScreens(void* s, char const* what) {
+    using namespace abi;
+    auto const top = vcall<std::string>(s, stack::GetScreenName);
+    JAVAUI_LOG(
+        ANDROID_LOG_INFO, "%s: top %s, %d screens, %d closing, last closed %s", what, top.c_str(),
+        static_cast<int>(vcall<std::size_t>(s, stack::GetSize)), vcall<int>(s, stack::GetScheduledPopCount),
+        vcall<std::string const&>(s, stack::GetLastPoppedScreenName).c_str()
+    );
+}
+
+// Asks for the pause screen to be closed, only when it is the one on top.
+bool closePause(void* client) {
+    using namespace abi;
+    void* const s = sceneStack(client);
+    if (!s) return false;
+    logScreens(s, "return to game");
+    if (vcall<int>(s, stack::GetScheduledPopCount) > 0) return true; // already on its way
+    if (vcall<std::size_t>(s, stack::GetSize) < 2) return false;
+    if (classifyView(vcall<std::string>(s, stack::GetScreenName)) != ViewKind::Pause) return false;
+    vcall<void, int>(s, stack::SchedulePopScreen, 1);
+    return true;
+}
 
 template <class... Ts>
 struct Overloaded : Ts... {
@@ -141,7 +176,12 @@ bool GameBridge::perform(void* client, GameAction const& action) {
                 JAVAUI_LOG(ANDROID_LOG_INFO, "connect to server: %s", query ? "ok" : "address refused");
                 return query && openUri("connect", *query);
             },
-            [&](Resume const&) {
+            [&](ClosePause const&) { return closePause(client); },
+            [&](ReportScreens const&) {
+                if (void* const s = sceneStack(client)) logScreens(s, "the pause screen is still open");
+                return true;
+            },
+            [&](Back const&) {
                 JAVAUI_LOG(ANDROID_LOG_INFO, "back");
                 return pressBack();
             },

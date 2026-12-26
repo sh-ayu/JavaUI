@@ -72,6 +72,15 @@ struct TexturePtr {
     std::shared_ptr<ResourceLocation> location;
 };
 
+// Bedrock::NonOwnerPointer: the control block starts with "the object is alive".
+template <class T>
+struct NonOwnerPointer {
+    std::shared_ptr<bool const> alive;
+    T*                          object = nullptr;
+    T* get() const noexcept { return alive && *alive ? object : nullptr; }
+};
+static_assert(sizeof(NonOwnerPointer<void>) == 24);
+
 // FontHandle: vptr, control block, NonOwnerPointer<FontRepository>, shared_ptr<Font> at 0x30, id, dummy flag.
 struct alignas(8) FontHandleStorage {
     std::byte bytes[0x50];
@@ -87,9 +96,21 @@ inline constexpr std::size_t GetMinecraftGame     = 58;
 inline constexpr std::size_t GetFontHandle        = 67; // FontHandle (sret)
 inline constexpr std::size_t GetUnicodeFontHandle = 69;
 inline constexpr std::size_t GetGuiScale          = 186; // 185 is getDeferredLighting
+inline constexpr std::size_t GetCurrentSceneStack = 212; // NonOwnerPointer<ISceneStack> (sret)
 inline constexpr std::size_t GetCurrentUIRouter   = 213; // OreUI::Router&
 inline constexpr std::size_t PlayUI               = 291; // void playUI(std::string const&, float, float)
 } // namespace client
+
+namespace stack { // SceneStack vtable
+inline constexpr std::size_t SchedulePopScreen       = 27; // void schedulePopScreen(int)
+inline constexpr std::size_t GetSize                 = 39;
+inline constexpr std::size_t GetScreenName           = 45; // std::string (sret), of the screen on top
+inline constexpr std::size_t GetLastPoppedScreenName = 47; // std::string const&
+inline constexpr std::size_t GetScheduledPopCount    = 59; // int
+// First instruction of the two short getters, compared before the stack is used.
+inline constexpr std::uint32_t kGetSizeCode              = 0xB9809000; // ldrsw x0, [x0, #0x90]
+inline constexpr std::uint32_t kGetScheduledPopCountCode = 0xB9409800; // ldr w0, [x0, #0x98]
+} // namespace stack
 
 namespace context { // MinecraftUIRenderContext vtable
 inline constexpr std::size_t GetLineLength            = 2;

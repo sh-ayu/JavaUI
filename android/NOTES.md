@@ -25,7 +25,9 @@
   一致しなければ何も描かない。
 - ゲームへの指示はキューに積み、`ClientInstance::update` で実行する。
   - ワールド起動・サーバー接続: 公開JNI関数 `nativeProcessIntentUriQuery("connect", query)`
-  - ゲームに戻る: 公開JNI関数 `nativeBackPressed`
+  - ゲームに戻る: 画面スタックの `schedulePopScreen(1)`（Windows 版と同じ）。一番上が `pause_screen` のときだけ。
+    1秒たっても閉じない、または断られたら、統合版のポーズ画面を出す（`ResumeWatch.hpp`）。次のポーズは Java 版に戻る。
+  - 接続のキャンセルと切断画面を閉じる: 公開JNI関数 `nativeBackPressed`（下の理由で、閉じる保証はない）
   - 統合版の画面を開く: `OreUI::Router::_pushRoute`
   - ワールドを出る・終了: `requestLeaveGame` / `quit`
 
@@ -62,6 +64,10 @@
   起動時に読んで `mods/JavaUI/cache` に写す（同梱はしない）。読めなければ自前の絵を描く。
 - ワールドを抜けると、本体の 0xa9217d4 が `/main-menu` と `/play/...` を続けて開き、統合版のワールド一覧が残る（13T で確認）。
   どちらも `_pushRoute` を通るので、Java 版の「保存してタイトルへ」の後の最初の `/play` だけを止める（`LeaveRoute.hpp`）。
+- `nativeBackPressed` はキー 0 の押下と解放を入れるだけで、画面が閉じる保証はない。13T ではアプリ切替から戻った後、
+  「ゲームに戻る」が10回とも効かなかった（2026-12-26 17:48。通常のポーズだけでの記録はなく、キーが効かない理由は未特定）。
+- `ClientInstance` 212番が `getCurrentSceneStack`（本体の 0x937abc8 が、これに続けて `pushScreen` = 26番を呼ぶ）。`SceneStack` の
+  vtable は 0x13ad0508 で、番号は LeviLamina のヘッダー順 +1。使う前に短い2つの関数の命令を照合する。
 - `game_language` は、ゲーム内で言語を選ぶまで空。その場合は端末の言語を使う。
 - 行列スタックは `ScreenContext` +0x18 のカメラの +0x48（push は 0x119a46d8）。
 - `_pushRoute` は 0x937e6dc。0x937bc38 は隣にある別の関数。

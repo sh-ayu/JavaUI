@@ -107,8 +107,9 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
     c.onRefreshServers = [this] { refreshServers(); };
     c.onResumeGame    = [this] {
         mRouter->setResumePending(false);
-        mResumeUntil = now() + 0.6;
-        mBridge.post(Resume{});
+        mResume.begin(now());
+        mActionFailed = false;
+        mBridge.post(ClosePause{});
     };
     c.onLeaveWorld = [this] {
         beginLoading(ui::LoadingContextKind::Saving, now());
@@ -130,7 +131,7 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
     c.onCancelJoin = [this] {
         mBusyUntil = 0.0;
         mRouter->openScreen(ui::MenuScreenId::Servers);
-        mBridge.post(Resume{});
+        mBridge.post(Back{});
     };
     // The router has already switched itself to bypass when these are called.
     c.onOpenVanillaUi          = [this] {
@@ -255,9 +256,23 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     mContext.inWorld       = inWorld;
     mContext.isLocalServer = mContext.loadingKind != ui::LoadingContextKind::Server;
     if (kind == ViewKind::Title && !inWorld) mWasInWorld = false;
-    if (kind == ViewKind::Pause && t < mResumeUntil) {
-        mLastMenuView = -1.0e9; // the next pause starts on its first page
-        return true;
+    if (kind == ViewKind::Pause && mResume.active()) {
+        auto const step = mResume.onPauseView(t, mActionFailed.load());
+        if (step == ResumeWatch::Step::Hide) {
+            mLastMenuView = -1.0e9; // the next pause starts on its first page
+            return true;
+        }
+        if (step == ResumeWatch::Step::GiveUp) {
+            JAVAUI_LOG(ANDROID_LOG_WARN, "the pause screen did not close; showing Bedrock's");
+            mBridge.post(ReportScreens{});
+            mActionFailed = false;
+            mRouter->setVanillaBypass(true);
+            mTemporaryBypass = true; // the next pause is Java's again
+            mMenuKind        = kind;
+            mLastMenuView    = t;
+            mTouchUntil      = 0.0;
+            mGesture.reset();
+        }
     }
     enterMenu(kind, t, inWorld);
     if (mRouter->isVanillaBypass()) return false;
@@ -339,7 +354,7 @@ bool MenuController::beforeDisconnect(void* view, void* context, double t) {
         handleInput(f, t);
         if (mRouter->currentScreen() != ui::MenuScreenId::Disconnect) {
             mDisconnectLeft = t;
-            mBridge.post(Resume{}); // Back closes Bedrock's screen, which is still open below ours
+            mBridge.post(Back{}); // Back closes Bedrock's screen, which is still open below ours
         }
     }
     drawMenu(f, t);

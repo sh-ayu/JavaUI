@@ -3,6 +3,7 @@
 #include "GameIcons.hpp"
 #include "GameState.hpp"
 #include "LeaveRoute.hpp"
+#include "ResumeWatch.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "Uri.hpp"
@@ -145,6 +146,28 @@ void testLeaveRoute() {
     r.begin(400.0);
     r.cancel();
     CHECK(!r.shouldDrop("/play/all", 400.1));
+}
+
+void testResumeWatch() {
+    using Step = ResumeWatch::Step;
+    ResumeWatch w;
+    CHECK(w.onPauseView(1.0, false) == Step::None); // a normal pause
+    w.begin(10.0);
+    CHECK(w.onPauseView(10.02, false) == Step::Hide);
+    CHECK(w.onPauseView(10.10, false) == Step::Hide);
+    CHECK(w.onPauseView(60.0, false) == Step::None); // it closed; paused again later
+    CHECK(!w.active());
+    CHECK(w.onPauseView(60.02, false) == Step::None);
+
+    w.begin(100.0);
+    int given = 0;
+    for (int i = 1; i < 200; ++i) given += w.onPauseView(100.0 + i * 0.016, false) == Step::GiveUp;
+    CHECK(given == 1); // it stays open: reported once, then Bedrock's screen is on
+    w.begin(200.0);
+    CHECK(w.onPauseView(200.05, true) == Step::GiveUp); // the game refused
+    w.begin(300.0); // the app is in the background for a while
+    CHECK(w.onPauseView(300.02, false) == Step::Hide);
+    CHECK(w.onPauseView(330.0, false) == Step::None);
 }
 
 void testUri() {
@@ -717,6 +740,7 @@ void testPing(std::uint16_t port) {
 int main(int argc, char** argv) {
     testScreens();
     testLeaveRoute();
+    testResumeWatch();
     testUri();
     testTouchQueue();
     testGesture();
