@@ -4,6 +4,7 @@
 #include "GameData.hpp"
 #include "GameRenderer.hpp"
 #include "HudController.hpp"
+#include "LeaveRoute.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "core/JavaUIConfig.h"
@@ -42,6 +43,8 @@ public:
     // Called after Bedrock drew the view.
     void afterView(ViewKind kind, void* context);
     HudController& hud() noexcept { return mHud; }
+    // Called before Bedrock opens a route. True: do not open it. Takes no lock: our own actions open routes too.
+    bool dropRoute(std::string const& route) noexcept;
     void update(void* client);
 
     bool onTouch(int action, int pointerId, float x, float y);
@@ -81,6 +84,7 @@ private:
     RakNetPinger                    mPinger;
     std::unique_ptr<ui::MenuRouter> mRouter;
     GameBridge                      mBridge;
+    LeaveRoute                      mLeaveRoute;
     HudController                   mHud;
     CrashGuard                      mGuard;
     ui::LiveMenuContext             mContext;

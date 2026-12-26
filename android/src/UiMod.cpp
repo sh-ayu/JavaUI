@@ -30,9 +30,11 @@ namespace {
 using Id       = SignatureId;
 using RenderFn = void (*)(void* view, void* context);
 using UpdateFn = bool (*)(void* client, bool, bool);
+using PushFn   = bool (*)(void* router, std::string const& route, int mode);
 using DrawFn   = void* (*)(void* renderer, void* context, void* client, void* owner, int pass, void*); // a custom renderer
 
 RenderFn         renderOriginal  = nullptr;
+PushFn           pushOriginal    = nullptr;
 DrawFn           effectsOriginal = nullptr;
 DrawFn           tooltipOriginal = nullptr;
 UpdateFn         updateOriginal  = nullptr;
@@ -99,6 +101,13 @@ bool updateDetour(void* client, bool first, bool second) {
     return result;
 }
 
+// Reported as opened, so the caller goes on as usual.
+bool pushRouteDetour(void* router, std::string const& route, int mode) {
+    Guard guard;
+    if (active.load(std::memory_order_acquire) && controller->dropRoute(route)) return true;
+    return pushOriginal(router, route, mode);
+}
+
 void* effectsDetour(void* renderer, void* context, void* client, void* owner, int pass, void* extra) {
     Guard guard;
     if (active.load(std::memory_order_acquire) && controller->hud().onEffects()) return nullptr;
@@ -158,7 +167,8 @@ bool installHooks() {
     }
     if (!renderHooked) {
         renderHooked = hookFunction(Id::ScreenViewRender, reinterpret_cast<void*>(renderDetour), reinterpret_cast<void**>(&renderOriginal));
-        if (renderHooked) { // without these two, only Bedrock's effects and tooltips stay
+        if (renderHooked) { // without these, only Bedrock's effects, tooltips and world list after leaving stay
+            hookFunction(Id::RouterPushRoute, reinterpret_cast<void*>(pushRouteDetour), reinterpret_cast<void**>(&pushOriginal));
             hookFunction(Id::HudMobEffectsRendererRender, reinterpret_cast<void*>(effectsDetour), reinterpret_cast<void**>(&effectsOriginal));
             hookFunction(Id::HoverTextRendererRender, reinterpret_cast<void*>(tooltipDetour), reinterpret_cast<void**>(&tooltipOriginal));
         }

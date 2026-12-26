@@ -112,6 +112,7 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
     };
     c.onLeaveWorld = [this] {
         beginLoading(ui::LoadingContextKind::Saving, now());
+        if (mConfig.menu.replaceTitleScreen) mLeaveRoute.begin(now());
         mBridge.post(LeaveWorld{});
     };
     c.onLaunchWorld = [this](LocalWorldEntry const& w) {
@@ -132,7 +133,10 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
         mBridge.post(Resume{});
     };
     // The router has already switched itself to bypass when these are called.
-    c.onOpenVanillaUi          = [this] { mTemporaryBypass = false; };
+    c.onOpenVanillaUi          = [this] {
+        mTemporaryBypass = false;
+        mLeaveRoute.cancel(); // from here on the player opens the world list
+    };
     c.onOpenVanillaCreateWorld = [this] { bypassTo(OpenRoute{"/create-new-world"}, true); };
     c.onEditWorld              = [this](LocalWorldEntry const& w) { bypassTo(OpenRoute{editWorldRoute(w.levelId)}, true); };
     c.onOpenVanillaSettings    = [this](ui::VanillaSettingsPage page) {
@@ -289,6 +293,7 @@ void MenuController::drawLoading(void* context, double t) {
     mContext.inWorld          = false; // Cancel belongs to the joining screen
     mContext.loadingPreparing = false;
     mBusyUntil                = std::max(mBusyUntil, t + 5.0); // as long as Bedrock is still at it
+    if (mContext.loadingKind == ui::LoadingContextKind::Saving) mLeaveRoute.stillSaving(t);
     // Bedrock does not say how far it is: the bar slows down towards the end and never claims to be done.
     mContext.loadingProgress = std::min(0.97f, 1.0f - std::exp(static_cast<float>(mLoadingSince - t) / 6.0f));
     if (!isCovered(t)) handleInput(f, t);
@@ -456,6 +461,12 @@ bool MenuController::onPlayersTap(float x, float y) {
     if (!mPlayersOpen && !mPlayersButton.contains(x, y)) return false;
     mPlayersOpen = !mPlayersOpen;
     mBridge.post(ClickSound{});
+    return true;
+}
+
+bool MenuController::dropRoute(std::string const& route) noexcept {
+    if (!mReady || !mLeaveRoute.shouldDrop(route, now())) return false;
+    JAVAUI_LOG(ANDROID_LOG_INFO, "left the world: Bedrock's world list was not opened");
     return true;
 }
 

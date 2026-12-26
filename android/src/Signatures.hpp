@@ -17,7 +17,7 @@ enum class SignatureId : std::uint16_t {
     ClientInstanceGetLocalPlayer,
     ClientInstanceGetMinecraftGame,
     ClientInstanceGetGuiScale,
-    RouterPushRoute, // OreUI::Router::_pushRoute(std::string const&, RouterPushMode)
+    RouterPushRoute, // OreUI::Router::_pushRoute(std::string const&, RouterPushMode) - called and hooked
     MinecraftUIRenderContextFillRectangle,
     MinecraftUIRenderContextGetFullClippingRectangle,
     MinecraftUIRenderContextFinish,

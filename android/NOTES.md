@@ -60,6 +60,8 @@
 - 言語とアクセシビリティのアイコンは、Windows 版と同じ Ore UI のもの（24x24）。Android では単独のファイルがなく、
   `split_install_pack.apk` の `hbui/menus-atlas-<hash>.png` にまとまっていて、位置は `hbui/atlas.json` にある。
   起動時に読んで `mods/JavaUI/cache` に写す（同梱はしない）。読めなければ自前の絵を描く。
+- ワールドを抜けると、本体の 0xa9217d4 が `/main-menu` と `/play/...` を続けて開き、統合版のワールド一覧が残る（13T で確認）。
+  どちらも `_pushRoute` を通るので、Java 版の「保存してタイトルへ」の後の最初の `/play` だけを止める（`LeaveRoute.hpp`）。
 - `game_language` は、ゲーム内で言語を選ぶまで空。その場合は端末の言語を使う。
 - 行列スタックは `ScreenContext` +0x18 のカメラの +0x48（push は 0x119a46d8）。
 - `_pushRoute` は 0x937e6dc。0x937bc38 は隣にある別の関数。
@@ -104,7 +106,7 @@ xmake build -P .
 - ワールド起動、サーバー接続、統合版の画面への移動と復帰、ポーズ解除、退出。
 - 効果アイコン、得点表、ツールチップ、プレイヤー一覧、読み込み画面、切断画面、斜めのスプラッシュ。
 - 「戻る」で統合版の接続中画面と切断画面が閉じるか。
-- 退出後に統合版のワールド一覧が一瞬または残って出る可能性（Windows 版ではルートを止めて対処している）。
+- 退出後に統合版のワールド一覧を止める処理（`LeaveRoute.hpp`）の実機での動作。
 - ワールドアイコンの画像、JavaChat / Neat / BedrockTools との同時使用。
 
 最初は `adb logcat -s JavaUI` を見る。`render context layout: ok` と `screen: ...` の行で、どこまで動いたか分かる。

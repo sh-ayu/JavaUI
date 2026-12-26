@@ -2,6 +2,7 @@
 #include "GameData.hpp"
 #include "GameIcons.hpp"
 #include "GameState.hpp"
+#include "LeaveRoute.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "Uri.hpp"
@@ -124,6 +125,26 @@ void testScreens() {
     CHECK(classifyView("disconnect.disconnect_screen") == ViewKind::Disconnect);
     CHECK(classifyView("disconnect.realms_disconnect_screen") == ViewKind::Other);
     CHECK(classifyView("popup.popup_dialog") == ViewKind::Other);
+}
+
+void testLeaveRoute() {
+    LeaveRoute r;
+    CHECK(!r.shouldDrop("/play/all", 5.0)); // the player did not leave a world
+    r.begin(100.0);
+    CHECK(!r.shouldDrop("/main-menu", 100.1)); // the title itself must open
+    CHECK(!r.shouldDrop("/player", 100.1));
+    CHECK(r.shouldDrop("/play/all?x=1", 100.1));
+    CHECK(!r.shouldDrop("/play/all", 100.2)); // only once
+    r.stillSaving(100.3);
+    CHECK(!r.shouldDrop("/play/all", 100.4)); // saving on does not start it again
+    r.begin(200.0);
+    r.stillSaving(209.0);
+    CHECK(r.shouldDrop("/play", 215.0)); // a long save
+    r.begin(300.0);
+    CHECK(!r.shouldDrop("/play/all", 311.0));
+    r.begin(400.0);
+    r.cancel();
+    CHECK(!r.shouldDrop("/play/all", 400.1));
 }
 
 void testUri() {
@@ -695,6 +716,7 @@ void testPing(std::uint16_t port) {
 
 int main(int argc, char** argv) {
     testScreens();
+    testLeaveRoute();
     testUri();
     testTouchQueue();
     testGesture();
