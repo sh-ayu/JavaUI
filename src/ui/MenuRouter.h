@@ -57,6 +57,7 @@ struct LiveMenuContext {
     // Local world start before Bedrock's world-loading screen appears: Java shows GenericMessageScreen
     // "Preparing Resources..." (WorldOpenFlows) before LevelLoadingScreen.
     bool               loadingPreparing = false;
+    bool               loadingCancelled = false; // Saving after a cancelled server join: no world is being saved
     uint32_t           loadingSeed     = 1u;
     std::string        loadingTitle;
     std::string        loadingMessage;

@@ -5,6 +5,7 @@
 #include "GameData.hpp"
 #include "GameRenderer.hpp"
 #include "HudController.hpp"
+#include "JoinCancel.hpp"
 #include "LeaveRoute.hpp"
 #include "Presence.hpp"
 #include "ProgressScreen.hpp"
@@ -70,6 +71,8 @@ private:
     void              enterMenu(ViewKind kind, double now, bool inWorld);
     static void       hideRoot(void* view, bool hide, bool& hidden);
     void              beginLoading(ui::LoadingContextKind kind, double now);
+    void              cancelJoin(double now, bool pressBack);
+    void              giveUpCancel(char const* what);
     bool              isLoading(double now) const;
     void              drawLoading(void* context, double now);
     bool              beforeDisconnect(void* view, void* context, double now);
@@ -123,6 +126,7 @@ private:
     bool     mHideProgress      = false;  // Bedrock's progress panel is hidden in this frame and ours goes on top
     bool     mBedrockProgress   = false;  // it asked the player something: the rest of this join is shown by Bedrock
     bool     mShownLogged       = false;  // the log already says that it could not be hidden
+    JoinCancel mJoinCancel;               // a server join is being cancelled: the server list comes next
     SavingEnd mSavingEnd;                 // when the title may follow Java's saving screen
     state::ProgressHider mProgressHider;
     bool     mHidePause         = false;  // Bedrock's pause screen is closing, drawn hidden

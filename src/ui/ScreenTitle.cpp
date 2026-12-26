@@ -193,7 +193,7 @@ void MenuRouter::renderLoading(
     if (ctx.loadingKind == LoadingContextKind::Saving) {
         // Java draws the panorama behind once the level is gone. The dark fill tried here earlier only hid the
         // problem (Bedrock's panorama scene is missing then, cause under investigation), so it is not drawn.
-        drawGenericMessage(tr("menu.savingLevel"));
+        drawGenericMessage(tr(ctx.loadingCancelled ? "javaui.menu.cancelling" : "menu.savingLevel"));
         return;
     }
 

@@ -3,6 +3,7 @@
 #include "GameIcons.hpp"
 #include "GameState.hpp"
 #include "JoinInfo.hpp"
+#include "JoinCancel.hpp"
 #include "LeaveRoute.hpp"
 #include "Presence.hpp"
 #include "ProgressScreen.hpp"
@@ -23,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <map>
 #include <sstream>
 #include <string>
@@ -228,6 +230,31 @@ void testSavingEnd() {
     CHECK(!s.onTitleView(30.02));
 }
 
+void testJoinCancel() {
+    JoinCancel c;
+    CHECK(!c.active() && !c.stillJoining(100.0) && c.titleCounts(100.0)); // an ordinary leave is not affected
+
+    // 13T, 2026-12-27: Cancel, the saving screen 0.7 s later, then the title.
+    c.begin(39.26);
+    CHECK(c.active());
+    CHECK(!c.titleCounts(39.30));   // the title from before the join, when Cancel was pressed right away
+    CHECK(!c.stillJoining(39.90));
+    for (double t = 39.95; t < 60.0; t += 0.1) c.onSavingView(t); // saving may take long
+    CHECK(c.titleCounts(60.0));
+    CHECK(!c.stillJoining(60.0));
+    CHECK(c.stillJoining(61.5)); // the joining screen again: the player was handed to another server
+    c.end();
+    CHECK(!c.active() && !c.stillJoining(100.0));
+
+    c.begin(10.0); // the join had failed already: the title without a saving screen
+    CHECK(!c.titleCounts(11.0) && c.titleCounts(11.6));
+    c.begin(20.0); // the game goes on joining
+    CHECK(!c.stillJoining(23.9) && c.stillJoining(24.1));
+
+    CHECK(isSavingScreen("progress.world_saving_progress_screen"));
+    CHECK(!isSavingScreen("progress.world_loading_progress_screen"));
+}
+
 void testJoinInfo() {
     auto const r = parseJoinInfo(R"({"name":"\u00a7bA","protocol":2259,"version":"1.26.70","level":"B","players":7,"maxPlayers":25,"gameType":1})");
     CHECK(r && r->state == ServerPingResult::State::Online);
@@ -423,6 +450,7 @@ void testLayoutFits() {
 // Bytes with the game's layout; pointers point into other Blobs. 16-byte aligned like the game's allocations.
 struct Blob {
     std::vector<std::max_align_t> data;
+    std::list<std::string>        texts; // keeps long strings alive
     explicit Blob(std::size_t size) : data(size / sizeof(std::max_align_t) + 1) {}
     std::byte*  at(std::size_t o = 0) { return reinterpret_cast<std::byte*>(data.data()) + o; }
     template <class T>
@@ -433,7 +461,7 @@ struct Blob {
         ptr(o + 8, static_cast<std::byte const*>(begin) + bytes);
         ptr(o + 16, static_cast<std::byte const*>(begin) + bytes);
     }
-    // libc++ std::string; `text` must stay alive when it is longer than 22 bytes.
+    // libc++ std::string
     void str(std::size_t o, std::string const& text) {
         std::memset(at(o), 0, 24);
         if (text.size() <= 22) {
@@ -442,7 +470,7 @@ struct Blob {
         } else {
             put(o, static_cast<std::size_t>((text.size() + 16) | 1));
             put(o + 8, text.size());
-            ptr(o + 16, text.data());
+            ptr(o + 16, texts.emplace_back(text).data());
         }
     }
 };
@@ -903,6 +931,7 @@ int main(int argc, char** argv) {
     testLeaveRoute();
     testResumeWatch();
     testSavingEnd();
+    testJoinCancel();
     testPresence();
     testJoinInfo();
     testUri();

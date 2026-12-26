@@ -21,6 +21,8 @@ constexpr std::string_view bareScreenName(std::string_view root) noexcept {
     return dot == std::string_view::npos ? root : root.substr(dot + 1);
 }
 
+constexpr bool isSavingScreen(std::string_view root) noexcept { return bareScreenName(root) == "world_saving_progress_screen"; }
+
 constexpr ViewKind classifyView(std::string_view root) noexcept {
     auto const name = bareScreenName(root);
     if (name.empty()) return ViewKind::Ignored;

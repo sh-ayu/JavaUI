@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -132,7 +133,12 @@ bool pushRouteDetour(void* router, std::string const& route, int mode) {
         JAVAUI_LOG(ANDROID_LOG_INFO, "quitting: %s was not opened", route.c_str());
         return true;
     }
-    if (active.load(std::memory_order_acquire) && controller->dropRoute(route)) return true;
+    if (active.load(std::memory_order_acquire)) {
+        // Without its query, which can contain addresses.
+        auto const end = std::min(route.find('?'), route.size());
+        JAVAUI_LOG(ANDROID_LOG_INFO, "route: %.*s", static_cast<int>(std::min<std::size_t>(end, 80)), route.c_str());
+        if (controller->dropRoute(route)) return true;
+    }
     return pushOriginal(router, route, mode);
 }
 

@@ -11,6 +11,11 @@
 #include <cmath>
 
 namespace javaui::android {
+namespace {
+
+constexpr float kEffectInset = 12.0f; // from the right and top edge, in menu units (60 px on the 13T, corner radius 90 px)
+
+} // namespace
 
 void HudController::init(JavaUIConfig const& config, std::filesystem::path const& configDir) {
     mConfig = config.hud;
@@ -65,8 +70,16 @@ void HudController::afterHud(void* context) {
     if (mSnapshot.effects.empty() && !mSnapshot.scoreboard.visible) return;
     Frame f;
     if (!readFrame(context, f)) return;
-    GameRenderer r(f.context, f.client, f.screen, f.scale, 0.0f);
-    if (r.hasFont()) ui::renderJavaHud(r, mSnapshot, mConfig, UiStyle::Modern_1_20_5, f.scale.width, f.scale.height, now());
+    // Java puts the effects into the corner, which is round on a phone. Drawn apart: only they are moved.
+    HudSnapshot effects;
+    effects.inWorld = true;
+    effects.effects.swap(mSnapshot.effects);
+    auto const draw = [&](HudSnapshot const& what, float inset) {
+        GameRenderer r(f.context, f.client, f.screen, f.scale, inset);
+        if (r.hasFont()) ui::renderJavaHud(r, what, mConfig, UiStyle::Modern_1_20_5, f.scale.width - inset, f.scale.height, now());
+    };
+    if (!effects.effects.empty()) draw(effects, kEffectInset);
+    if (mSnapshot.scoreboard.visible) draw(mSnapshot, 0.0f);
 }
 
 void HudController::update() {

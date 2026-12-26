@@ -132,14 +132,7 @@ ui::MenuCallbacks MenuController::makeCallbacks() {
         beginLoading(ui::LoadingContextKind::Server, now());
         joinServer(s);
     };
-    // Back also cancels Bedrock's own joining screen. That screen is visible again from now on, so its own Cancel
-    // is there if the game does not take ours.
-    c.onCancelJoin = [this] {
-        mBusyUntil = 0.0;
-        ++mLoadingId;
-        mRouter->openScreen(ui::MenuScreenId::Servers);
-        if (mJoinSent) mBridge.post(Back{});
-    };
+    c.onCancelJoin = [this] { cancelJoin(now(), true); };
     // The router has already switched itself to bypass when these are called.
     c.onOpenVanillaUi          = [this] {
         mTemporaryBypass = false;
@@ -165,15 +158,41 @@ void MenuController::bypassTo(GameAction action, bool temporary) {
 void MenuController::beginLoading(ui::LoadingContextKind kind, double t) {
     mContext.loadingKind      = kind;
     mContext.loadingPreparing = kind == ui::LoadingContextKind::World; // until Bedrock's progress screen appears
+    mContext.loadingCancelled = false;
     mContext.loadingProgress  = 0.0f;
     mLoadingSince             = t;
     mJoinSent                 = false;
     mBedrockProgress          = false;
     mShownLogged              = false;
     mSavingEnd.begin();
+    mJoinCancel.end();
     ++mLoadingId;
     mBusyUntil                = t + kLaunchTimeout;
     mRouter->openScreen(ui::MenuScreenId::Loading);
+}
+
+// Bedrock leaves a server it is still joining the same way as a world: saving screen, title, its own world list.
+void MenuController::cancelJoin(double t, bool pressBack) {
+    if (!mJoinSent) { // Bedrock does not know about it yet
+        mBusyUntil = 0.0;
+        ++mLoadingId;
+        mRouter->openScreen(ui::MenuScreenId::Servers);
+        return;
+    }
+    beginLoading(ui::LoadingContextKind::Saving, t);
+    mContext.loadingCancelled = true;
+    mJoinCancel.begin(t);
+    if (mConfig.menu.replaceTitleScreen) mLeaveRoute.begin(t);
+    if (pressBack) mBridge.post(Back{});
+}
+
+// Bedrock's joining screen becomes visible, with its own Cancel.
+void MenuController::giveUpCancel(char const* what) {
+    JAVAUI_LOG(ANDROID_LOG_WARN, "the join was not cancelled: %s is still there", what);
+    mJoinCancel.end();
+    mLeaveRoute.cancel();
+    mBusyUntil = 0.0;
+    mRouter->openScreen(ui::MenuScreenId::Servers);
 }
 
 // A world, server or leave that was asked for in a Java menu is on its way. Anything started from Bedrock's own
@@ -217,13 +236,15 @@ void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
     bool const loading = mRouter->currentScreen() == ui::MenuScreenId::Loading;
     if (loading) {
         bool const left = mContext.loadingKind == ui::LoadingContextKind::Saving && kind == ViewKind::Title && !inWorld
-                       && mSavingEnd.onTitleView(t);
+                       && mJoinCancel.titleCounts(t) && mSavingEnd.onTitleView(t);
         if (left) JAVAUI_LOG(ANDROID_LOG_INFO, "saved; Bedrock's saving screen was over the title for %.2f s", mSavingEnd.overlap());
         // The world we were waiting for is running and has been paused.
-        bool const arrived = mContext.loadingKind != ui::LoadingContextKind::Saving && kind == ViewKind::Pause;
+        bool const arrived = kind == ViewKind::Pause && (mContext.loadingKind != ui::LoadingContextKind::Saving || mJoinCancel.active());
         if (left || arrived || failed || t > mBusyUntil) {
+            bool const toServers = mJoinCancel.active() && kind == ViewKind::Title;
+            mJoinCancel.end();
             mContext.loadingPreparing = false;
-            mRouter->openScreen(base);
+            mRouter->openScreen(toServers ? ui::MenuScreenId::Servers : base);
         }
         return;
     }
@@ -251,7 +272,13 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
             std::lock_guard lock(mMutex);
             mWasInWorld = true;
             // The world is on screen, so its loading screen is over ("Saving world" on the other hand starts here).
-            if (isLoading(t) && mContext.loadingKind != ui::LoadingContextKind::Saving) mRouter->closeOverlay();
+            if (isLoading(t) && mContext.loadingKind != ui::LoadingContextKind::Saving) {
+                if (mContext.loadingKind == ui::LoadingContextKind::Server) mLeaveRoute.cancel();
+                mRouter->closeOverlay();
+            } else if (mJoinCancel.stillJoining(t)) {
+                giveUpCancel("the world");
+                mRouter->closeOverlay();
+            }
         }
         mHud.beforeHud(view, context);
         return false;
@@ -260,6 +287,13 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     std::lock_guard lock(mMutex);
     if (kind == ViewKind::Disconnect) return beforeDisconnect(view, context, t);
     if (kind == ViewKind::Progress) {
+        if (isSavingScreen(objects::screenName(view))) {
+            // Cancelled on Bedrock's own screen, for example with the button that declines its resource packs.
+            if (isLoading(t) && mContext.loadingKind == ui::LoadingContextKind::Server) cancelJoin(t, false);
+            mJoinCancel.onSavingView(t);
+        } else if (mJoinCancel.stillJoining(t)) {
+            giveUpCancel("Bedrock's joining screen");
+        }
         bool const  ours = mConfig.menu.replaceLoadingScreen && isLoading(t);
         void* const root = objects::rootControl(view);
         if (ours) mSavingEnd.onSavingView(t);
@@ -285,6 +319,8 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
             if (root) mProgressHider.restore(root);
             mLastOther = t;
             if (ours) mBusyUntil = std::max(mBusyUntil, t + 5.0);
+            // Bedrock opens its world list before its saving screen, so this must be ready before a cancel there.
+            if (ours && mContext.loadingKind == ui::LoadingContextKind::Server && mConfig.menu.replaceTitleScreen) mLeaveRoute.begin(t);
         }
         return false;
     }
@@ -366,6 +402,7 @@ bool MenuController::beforeDisconnect(void* view, void* context, double t) {
     mLastDisconnect  = t;
     if (fresh) {
         mDisconnectLeft = 0.0;
+        mJoinCancel.end();
         state::DisconnectTexts     texts;
         void const* const          controller = objects::disconnectController(view);
         std::optional<std::string> message;
@@ -476,6 +513,11 @@ void MenuController::handleInput(Frame const& f, double t) {
         } else if (k.vk == kVkEscape && mPlayersOpen) {
             mPlayersOpen = false;
         } else if (k.vk == kVkEscape && mRouter->currentScreen() == ui::MenuScreenId::Loading) {
+            if (mJoinCancel.active()) continue; // on its way already
+            if (mContext.loadingKind == ui::LoadingContextKind::Server) {
+                cancelJoin(t, true);
+                continue;
+            }
             mBusyUntil = 0.0; // Back gives up waiting
             ++mLoadingId;
         } else {

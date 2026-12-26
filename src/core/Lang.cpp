@@ -249,6 +249,7 @@ constexpr LangEntry kEntries[] = {
     {"options.language", "Language...", "言語…", "语言…", "語言..."},
     {"options.accessibility", "Accessibility Settings...", "アクセシビリティ設定…", "辅助功能设置…", "協助工具設定..."},
     {"javaui.menu.players", "Players", "プレイヤー", "玩家", "玩家"},
+    {"javaui.menu.cancelling", "Cancelling...", "キャンセル中…", "正在取消…", "正在取消..."},
     {"javaui.menu.java_ui", "Java UI", "Java版UI", "Java版界面", "Java版介面"},
     {"javaui.options.vanilla", "Vanilla Settings...", "統合版の設定…", "基岩版设置…", "基岩版設定..."},
     {"options.fov", "FOV", "視野", "视场角", "視角廣度"},
