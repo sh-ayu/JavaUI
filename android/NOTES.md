@@ -57,6 +57,9 @@
   2 になった端末では、今の差し替えはタイトルに効かない。
 - `hud_crosshair_screen` はワールド内で毎フレーム描かれる独立した画面。「上にかぶさった画面」に数えると、ポーズ画面の
   タッチが裏の統合版に抜ける（13T で Quit がマーケットプレイスになった）。新しい常時表示の画面が増えたら同じことが起きる。
+- 言語とアクセシビリティのアイコンは、Windows 版と同じ Ore UI のもの（24x24）。Android では単独のファイルがなく、
+  `split_install_pack.apk` の `hbui/menus-atlas-<hash>.png` にまとまっていて、位置は `hbui/atlas.json` にある。
+  起動時に読んで `mods/JavaUI/cache` に写す（同梱はしない）。読めなければ自前の絵を描く。
 - `game_language` は、ゲーム内で言語を選ぶまで空。その場合は端末の言語を使う。
 - 行列スタックは `ScreenContext` +0x18 のカメラの +0x48（push は 0x119a46d8）。
 - `_pushRoute` は 0x937e6dc。0x937bc38 は隣にある別の関数。

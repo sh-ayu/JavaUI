@@ -1,5 +1,6 @@
 #include "GameRenderer.hpp"
 
+#include "GameIcons.hpp"
 #include "Log.hpp"
 
 #include <algorithm>
@@ -247,6 +248,14 @@ bool GameRenderer::drawVanillaTexture(
 
 bool GameRenderer::drawRawFileTexture(std::string_view path, ui::Rect const& dest, ui::Color const& tint) {
     if (path.empty()) return false;
+    if (auto const part = parsePart(path)) {
+        auto const&  p = part->px;
+        float const  w = static_cast<float>(p[4]), h = static_cast<float>(p[5]);
+        return drawTexture(
+            {part->file, FileSystem::Raw}, dest, {static_cast<float>(p[0]) / w, static_cast<float>(p[1]) / h},
+            {static_cast<float>(p[2]) / w, static_cast<float>(p[3]) / h}, tint
+        );
+    }
     return drawTexture({std::string(path), FileSystem::Raw}, dest, {0.0f, 0.0f}, {1.0f, 1.0f}, tint);
 }
 

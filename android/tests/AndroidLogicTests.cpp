@@ -1,5 +1,6 @@
 // Host tests for everything in the Android port that does not need the game.
 #include "GameData.hpp"
+#include "GameIcons.hpp"
 #include "GameState.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
@@ -17,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -610,6 +612,69 @@ std::uint16_t startResponder() {
 #endif
 
 // Pings a real local RakNet responder: on Windows the one given on the command line (scripts/test_ping.py).
+// A zip with uncompressed files (method 0), or one that claims another method.
+std::string makeZip(std::vector<std::pair<std::string, std::string>> const& files, unsigned method = 0) {
+    std::string out, directory;
+    auto const  put = [](std::string& s, std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) s.push_back(static_cast<char>(v >> (8 * i) & 0xFF));
+    };
+    for (auto const& [name, data] : files) {
+        auto const at = static_cast<std::uint32_t>(out.size()), size = static_cast<std::uint32_t>(data.size());
+        auto const nameSize = static_cast<std::uint32_t>(name.size());
+        put(out, 0x04034B50, 4), put(out, 0, 4), put(out, method, 2), put(out, 0, 8), put(out, size, 4), put(out, size, 4);
+        put(out, nameSize, 2), put(out, 3, 2);
+        out += name + "pad" + data; // zipalign's padding is an extra field of the local header only
+        put(directory, 0x02014B50, 4), put(directory, 0, 6), put(directory, method, 2), put(directory, 0, 8);
+        put(directory, size, 4), put(directory, size, 4), put(directory, nameSize, 2), put(directory, 0, 12), put(directory, at, 4);
+        directory += name;
+    }
+    auto const start = static_cast<std::uint32_t>(out.size());
+    out += directory;
+    put(out, 0x06054B50, 4), put(out, 0, 8), put(out, static_cast<std::uint32_t>(directory.size()), 4), put(out, start, 4), put(out, 0, 2);
+    return out;
+}
+
+void testGameIcons() {
+    auto const part = parsePart("/a#b/c.png#130,558,24,24,608,582");
+    CHECK(part && part->file == "/a#b/c.png" && part->px[0] == 130 && part->px[5] == 582);
+    CHECK(part && formatPart(*part) == "/a#b/c.png#130,558,24,24,608,582");
+    CHECK(!parsePart("/worlds/x=/world_icon.jpeg") && !parsePart("/a#b/icon.png") && !parsePart("a#1,2,3,4,5"));
+    CHECK(!parsePart("a#590,0,24,24,608,582") && !parsePart("a#0,0,0,24,608,582") && !parsePart("a#0,0,1,1,2,2,3"));
+
+    std::istringstream maps("7a-7b r--p 00 fd:05 1  /data/app/~~x==/a b/split_install_pack.apk\n7b-7c r--p 0 0:0 0\n"
+                            "7c-7d r--p 00 fd:05 1  /data/app/~~x==/a b/split_install_pack.apk\n7d-7e r-xp 0 0:0 2 /x/lib.so\n");
+    auto const packages = packagesInMaps(maps);
+    CHECK(packages.size() == 1 && packages[0] == fs::path("/data/app/~~x==/a b/split_install_pack.apk"));
+
+    auto const root = fs::temp_directory_path() / "javaui-android-icons";
+    fs::remove_all(root);
+    std::string const atlas = R"([{"name":"hbui/menus-atlas-1b.png","width":608,"height":582,"coordinates":{
+        "hbui/assets/language@0.5x.icon-1.png":{"x":0,"y":0,"width":12,"height":12},
+        "hbui/assets/language-47.png":{"x":130,"y":558,"width":24,"height":24},
+        "hbui/assets/accessibility-41.png":{"x":558,"y":130,"width":24,"height":24}}}])";
+    std::string const folder = "assets/assets/gui/dist/hbui/";
+    std::vector<std::pair<std::string, std::string>> const files{
+        {"other.txt", "x"}, {folder + "atlas.json", atlas}, {folder + "menus-atlas-1b.png", "picture"}};
+    write(root / "base.apk", makeZip({{"classes.dex", "y"}}));
+    write(root / "pack.apk", makeZip(files));
+    auto const icons   = loadGameIcons({root / "gone.apk", root / "base.apk", root / "pack.apk"}, root / "cache");
+    auto const picture = (root / "cache/menus-atlas-1b.png").generic_string();
+    CHECK(icons.language == picture + "#130,558,24,24,608,582");
+    CHECK(icons.accessibility == picture + "#558,130,24,24,608,582");
+    CHECK(fs::file_size(picture) == 7);
+
+    // Broken or changed packages give no icons, and the menu draws its own.
+    write(root / "cut.apk", makeZip(files).substr(0, 300));
+    write(root / "packed.apk", makeZip(files, 8));
+    write(root / "bad.apk", makeZip({{folder + "atlas.json", "[{\"name\":1},3,{"}}));
+    write(root / "empty.apk", "");
+    for (char const* name : {"cut.apk", "packed.apk", "bad.apk", "empty.apk"}) {
+        CHECK(loadGameIcons({root / name}, root / "cache2").language.empty());
+    }
+    CHECK(!fs::exists(root / "cache2"));
+    fs::remove_all(root);
+}
+
 void testPing(std::uint16_t port) {
     RakNetPinger pinger;
     pinger.pingAllAsync({{"local", "127.0.0.1", port}, {"closed", "127.0.0.1", 9}});
@@ -646,6 +711,7 @@ int main(int argc, char** argv) {
     testDisconnect();
     testLoading();
     testPose();
+    testGameIcons();
     if (argc > 1) testPing(static_cast<std::uint16_t>(std::atoi(argv[1])));
 #ifndef _WIN32
     testPing(startResponder());

@@ -1,6 +1,7 @@
 #include "MenuController.hpp"
 
 #include "Clock.hpp"
+#include "GameIcons.hpp"
 #include "GameObjects.hpp"
 #include "Log.hpp"
 #include "Target.hpp"
@@ -63,6 +64,15 @@ bool MenuController::init(JavaVM* vm, std::filesystem::path const& configDir, Pr
         }
     }
     mContext.versionLabel = std::string("Minecraft ") + MinecraftVersion + " (JavaUI " + ModVersion + ")";
+    try {
+        std::ifstream maps("/proc/self/maps");
+        auto          icons = loadGameIcons(packagesInMaps(maps), configDir.parent_path() / "cache");
+        JAVAUI_LOG(ANDROID_LOG_INFO, "game icons: language %d, accessibility %d", !icons.language.empty(), !icons.accessibility.empty());
+        mContext.languageIconPath      = std::move(icons.language);
+        mContext.accessibilityIconPath = std::move(icons.accessibility);
+    } catch (std::exception const& e) {
+        JAVAUI_LOG(ANDROID_LOG_WARN, "game icons: %s", e.what());
+    }
     mRouter               = std::make_unique<ui::MenuRouter>(mConfig, mPinger, makeCallbacks());
     mRouter->setTouchMode(true);
     mHud.init(mConfig, configDir);
