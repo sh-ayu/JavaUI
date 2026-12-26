@@ -7,6 +7,7 @@
 #include "LeaveRoute.hpp"
 #include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
+#include "SavingEnd.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "core/JavaUIConfig.h"
@@ -114,6 +115,8 @@ private:
     double   mLoadingSince      = 0.0;
     bool     mHideProgress      = false;  // Bedrock's progress panel is hidden in this frame and ours goes on top
     bool     mBedrockProgress   = false;  // it asked the player something: the rest of this join is shown by Bedrock
+    bool     mShownLogged       = false;  // the log already says that it could not be hidden
+    SavingEnd mSavingEnd;                 // when the title may follow Java's saving screen
     state::ProgressHider mProgressHider;
     bool     mHidePause         = false;  // Bedrock's pause screen is closing, drawn hidden
     bool     mHideDisconnect    = false;  // same for its disconnect screen

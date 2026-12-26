@@ -6,6 +6,7 @@
 #include "LeaveRoute.hpp"
 #include "ProgressScreen.hpp"
 #include "ResumeWatch.hpp"
+#include "SavingEnd.hpp"
 #include "ScreenNames.hpp"
 #include "TouchInput.hpp"
 #include "Uri.hpp"
@@ -170,6 +171,41 @@ void testResumeWatch() {
     w.begin(300.0); // the app is in the background for a while
     CHECK(w.onPauseView(300.02, false) == Step::Hide);
     CHECK(w.onPauseView(330.0, false) == Step::None);
+}
+
+void testSavingEnd() {
+    SavingEnd s;
+    s.begin();
+    CHECK(s.onTitleView(1.0)); // Bedrock showed no saving screen at all
+
+    // The title comes first in every frame, the saving screen fades out on top of it.
+    s.begin();
+    for (int i = 0; i < 60; ++i) s.onSavingView(10.0 + i * 0.016);
+    double t      = 11.5; // the first title frame is late
+    int    waited = 0;
+    for (int i = 0; i < 20; ++i, t += 0.016) {
+        if (!s.onTitleView(t)) ++waited;
+        s.onSavingView(t);
+    }
+    CHECK(waited == 20);
+    CHECK(std::fabs(s.overlap() - 19 * 0.016) < 1e-6);
+    CHECK(!s.onTitleView(t)); // drawn in the frame before
+    CHECK(s.onTitleView(t + 0.2));
+
+    // It never goes away: the title comes anyway, so that nobody is stuck.
+    s.begin();
+    s.onSavingView(19.99);
+    bool over = false;
+    for (t = 20.0; t < 22.9; t += 0.016) {
+        over = over || s.onTitleView(t);
+        s.onSavingView(t);
+    }
+    CHECK(!over);
+    CHECK(s.onTitleView(23.1));
+
+    s.begin(); // the next world starts from the beginning
+    s.onSavingView(30.0);
+    CHECK(!s.onTitleView(30.02));
 }
 
 void testJoinInfo() {
@@ -846,6 +882,7 @@ int main(int argc, char** argv) {
     testScreens();
     testLeaveRoute();
     testResumeWatch();
+    testSavingEnd();
     testJoinInfo();
     testUri();
     testTouchQueue();

@@ -166,6 +166,8 @@ void MenuController::beginLoading(ui::LoadingContextKind kind, double t) {
     mLoadingSince             = t;
     mJoinSent                 = false;
     mBedrockProgress          = false;
+    mShownLogged              = false;
+    mSavingEnd.begin();
     ++mLoadingId;
     mBusyUntil                = t + kLaunchTimeout;
     mRouter->openScreen(ui::MenuScreenId::Loading);
@@ -211,7 +213,9 @@ void MenuController::enterMenu(ViewKind kind, double t, bool inWorld) {
     }
     bool const loading = mRouter->currentScreen() == ui::MenuScreenId::Loading;
     if (loading) {
-        bool const left = mContext.loadingKind == ui::LoadingContextKind::Saving && kind == ViewKind::Title && !inWorld;
+        bool const left = mContext.loadingKind == ui::LoadingContextKind::Saving && kind == ViewKind::Title && !inWorld
+                       && mSavingEnd.onTitleView(t);
+        if (left) JAVAUI_LOG(ANDROID_LOG_INFO, "saved; Bedrock's saving screen was over the title for %.2f s", mSavingEnd.overlap());
         // The world we were waiting for is running and has been paused.
         bool const arrived = mContext.loadingKind != ui::LoadingContextKind::Saving && kind == ViewKind::Pause;
         if (left || arrived || failed || t > mBusyUntil) {
@@ -255,6 +259,7 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     if (kind == ViewKind::Progress) {
         bool const  ours = mConfig.menu.replaceLoadingScreen && isLoading(t);
         void* const root = objects::rootControl(view);
+        if (ours) mSavingEnd.onSavingView(t);
         if (ours && !mBedrockProgress && root) {
             char const* why = nullptr;
             if (state::hasPopup(root)) why = "a dialog";
@@ -270,6 +275,10 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
         // Only hidden: Bedrock's screen must keep running, it is what moves the start of the world along.
         mHideProgress = ours && !mBedrockProgress && root && mProgressHider.hide(root);
         if (!mHideProgress) {
+            if (ours && !mBedrockProgress && !mShownLogged) {
+                JAVAUI_LOG(ANDROID_LOG_WARN, "Bedrock's loading screen could not be hidden");
+                mShownLogged = true;
+            }
             if (root) mProgressHider.restore(root);
             mLastOther = t;
             if (ours) mBusyUntil = std::max(mBusyUntil, t + 5.0);
