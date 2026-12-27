@@ -1,5 +1,7 @@
 #include "mod/HudCollector.h"
 
+#include "mod/LLCompat.h"
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -22,6 +24,8 @@
 #include <mc/world/scores/IdentityDefinition.h>
 #include <mc/world/scores/Objective.h>
 #include <mc/world/scores/Scoreboard.h>
+
+using llcompat::raw;
 
 namespace javaui::mod {
 namespace {
@@ -123,7 +127,7 @@ HudSnapshot HudCollector::collectHud(ClientInstance& client, double nowSec) noex
                 HudEffectEntry e;
                 e.effectId     = id;
                 e.amplifier    = fx->mAmplifier;
-                e.durationTick = fx->mDuration->mValue;
+                e.durationTick = raw(fx->mDuration).mValue;
                 e.ambient      = fx->mAmbient;
                 e.isBeneficial = isBeneficialMobEffect(id);
                 e.iconColor    = mobEffectAccentColor(id);
@@ -139,12 +143,12 @@ HudSnapshot HudCollector::collectHud(ClientInstance& client, double nowSec) noex
                 if (auto const* disp = sb->getDisplayObjective("sidebar")) {
                     if (auto const* obj = disp->mObjective) {
                         snap.scoreboard.visible = true;
-                        snap.scoreboard.title   = obj->mDisplayName.get();
-                        for (auto const& [sid, scoreVal] : obj->mScores.get()) {
+                        snap.scoreboard.title   = raw(obj->mDisplayName);
+                        for (auto const& [sid, scoreVal] : raw(obj->mScores)) {
                             std::string label;
                             if (IdentityDefinition const* def = sid.mIdentityDef) {
                                 if (def->mIsHiddenFakePlayer) continue;
-                                label = def->mPlayerName.get();
+                                label = raw(def->mPlayerName);
                             }
                             if (label.empty()) label = "#" + std::to_string(sid.mRawID);
                             snap.scoreboard.entries.push_back(HudScoreEntry{std::move(label), scoreVal});
@@ -193,19 +197,19 @@ TabListSnapshot HudCollector::collectTabList(ClientInstance& client, std::string
                 if (auto const* disp = sb->getDisplayObjective("list")) listObj = disp->mObjective;
                 if (listObj) {
                     snap.hasListObjective = true;
-                    for (auto const& [sid, value] : listObj->mScores.get()) {
+                    for (auto const& [sid, value] : raw(listObj->mScores)) {
                         IdentityDefinition const* def = sid.mIdentityDef;
                         if (!def) continue;
                         switch (def->mIdentityType) {
                         case IdentityDefinition::Type::Player:
-                            scoresById[def->mPlayerId.get().mActorUniqueId] = value;
-                            if (!def->mPlayerName.get().empty()) scoresByName[def->mPlayerName.get()] = value;
+                            scoresById[raw(def->mPlayerId).mActorUniqueId] = value;
+                            if (!raw(def->mPlayerName).empty()) scoresByName[raw(def->mPlayerName)] = value;
                             break;
                         case IdentityDefinition::Type::Entity:
-                            scoresById[def->mEntityId.get().rawID] = value;
+                            scoresById[raw(def->mEntityId).rawID] = value;
                             break;
                         case IdentityDefinition::Type::FakePlayer:
-                            if (!def->mIsHiddenFakePlayer) scoresByName[def->mPlayerName.get()] = value;
+                            if (!def->mIsHiddenFakePlayer) scoresByName[raw(def->mPlayerName)] = value;
                             break;
                         default:
                             break;
@@ -220,7 +224,7 @@ TabListSnapshot HudCollector::collectTabList(ClientInstance& client, std::string
         for (auto const& [uuid, entry] : plist) {
             TabPlayerEntry te;
             te.uuidKey = uuid.asString();
-            te.name    = entry.mName.get();
+            te.name    = raw(entry.mName);
             if (te.name.empty()) continue;
             te.isHost  = entry.mIsHost;
             te.isLocal = (!localName.empty() && te.name == localName);
@@ -241,7 +245,7 @@ TabListSnapshot HudCollector::collectTabList(ClientInstance& client, std::string
             if (snap.hasListObjective) {
                 // Java formats a missing score as 0 (ReadOnlyScoreInfo.safeFormattedValue).
                 te.hasScore = true;
-                int64 const id = entry.mId.get().rawID;
+                int64 const id = raw(entry.mId).rawID;
                 if (auto const it = scoresById.find(id); it != scoresById.end()) te.scoreVal = it->second;
                 else if (auto const nt = scoresByName.find(te.name); nt != scoresByName.end()) te.scoreVal = nt->second;
             }

@@ -10,6 +10,7 @@
 #include "ui/HudRenderer.h"
 #include "ui/TabListRenderer.h"
 #include "ui/TooltipRenderer.h"
+#include "mod/LLCompat.h"
 
 #include <algorithm>
 #include <chrono>
@@ -67,6 +68,7 @@
 #include <mc/client/world/lists/ExternalServerWorldList.h>
 #include <mc/deps/core/resource/ContentIdentity.h>
 #include <mc/deps/core/string/StringHash.h>
+#include <mc/deps/core/threading/Async.h>
 #include <mc/deps/core/utility/pub_sub/Subscription.h>
 #include <mc/deps/input/MouseAction.h>
 #include <mc/deps/input/RectangleArea.h>
@@ -88,6 +90,8 @@
 #include <mc/world/level/storage/LevelSummary.h>
 
 #include <random>
+
+using llcompat::raw;
 
 namespace javaui::mod {
 namespace {
@@ -322,7 +326,7 @@ std::string getViewRootName(ScreenView const& view) noexcept {
     try {
         auto const& tree = static_cast<std::unique_ptr<VisualTree> const&>(view.mVisualTree);
         if (!tree) return {};
-        return tree->mRootControlName.get();
+        return raw(tree->mRootControlName);
     } catch (...) {
         return {};
     }
@@ -740,9 +744,9 @@ LL_TYPE_INSTANCE_HOOK(
 // ---- DIAGNOSTIC route trace (kDiagRouteTrace). Never alters Bedrock's behaviour. ----
 std::string describeRouterLocation(std::optional<OreUI::RouterLocation> const& loc) {
     if (!loc.has_value()) return "<none>";
-    std::string out = "'" + loc->mPath.get() + "'";
-    if (loc->mUrl.get() != loc->mPath.get()) out += " url='" + loc->mUrl.get() + "'";
-    if (!loc->mQuery.get().empty()) out += " q='" + loc->mQuery.get() + "'";
+    std::string out = "'" + raw(loc->mPath) + "'";
+    if (raw(loc->mUrl) != raw(loc->mPath)) out += " url='" + raw(loc->mUrl) + "'";
+    if (!raw(loc->mQuery).empty()) out += " q='" + raw(loc->mQuery) + "'";
     out += " mode=" + std::to_string(static_cast<int>(loc->mMode));
     out += " type=" + std::to_string(static_cast<int>(loc->mType));
     out += loc->mScene.expired() ? " scene=expired" : " scene=live";
@@ -775,7 +779,7 @@ LL_TYPE_INSTANCE_HOOK(
         }
     }
     try {
-        JavaUIMod::instance().onRouteChanged(currentLocation.has_value() ? std::string(currentLocation->mPath.get()) : std::string());
+        JavaUIMod::instance().onRouteChanged(currentLocation.has_value() ? std::string(raw(currentLocation->mPath)) : std::string());
     } catch (...) {
     }
     origin(oldLocation, currentLocation);
@@ -821,7 +825,7 @@ LL_TYPE_INSTANCE_HOOK(
     ModHookGuard guard;
     std::string path;
     try {
-        if (auto loc = getCurrentLocation()) path = loc->mPath.get();
+        if (auto loc = getCurrentLocation()) path = raw(loc->mPath);
     } catch (...) {
     }
     traceRoute("route goBack (current='" + path + "')");
@@ -868,8 +872,8 @@ LL_TYPE_INSTANCE_HOOK(
     if (res.has_value()) {
         try {
             std::string message;
-            if (auto const* msgs = std::get_if<::DisconnectPacketMessages>(&mMessages.get())) {
-                message = msgs->mMessage.get();
+            if (auto const* msgs = std::get_if<::DisconnectPacketMessages>(&raw(mMessages))) {
+                message = raw(msgs->mMessage);
             }
             JavaUIMod::instance().onDisconnectPacket(static_cast<int>(mReason), std::move(message));
         } catch (...) {
@@ -882,7 +886,7 @@ LL_TYPE_INSTANCE_HOOK(
 std::optional<UiLang> readBedrockUiLang() noexcept {
     try {
         auto loc = getI18n().getCurrentLanguage().get();
-        if (loc) return uiLangFromCode(loc->mCode.get());
+        if (loc) return uiLangFromCode(raw(loc->mCode));
     } catch (...) {
     }
     return std::nullopt;
@@ -1378,7 +1382,7 @@ void JavaUIMod::releaseBedrockServerLocator(ClientInstance* client) noexcept {
         mHttpProbeGuard.reset();
         if (mServerDiscoveryActive && client && client->isWorldSystemReady()) {
             auto& ws      = client->getWorldSystem();
-            auto* extList = ws.mModules.get().mExternalServerWorldList.get();
+            auto* extList = raw(ws.mModules).mExternalServerWorldList.get();
             if (extList) {
                 extList->mServerLocator.stopServerDiscovery();
             }
@@ -1400,7 +1404,7 @@ void JavaUIMod::syncBedrockServerLocator(ClientInstance& client, bool serversOpe
     try {
         if (!client.isWorldSystemReady()) return;
         auto& ws      = client.getWorldSystem();
-        auto* extList = ws.mModules.get().mExternalServerWorldList.get();
+        auto* extList = raw(ws.mModules).mExternalServerWorldList.get();
         if (!extList) return;
 
         auto& locator = extList->mServerLocator;
@@ -1427,16 +1431,16 @@ void JavaUIMod::syncBedrockServerLocator(ClientInstance& client, bool serversOpe
             }
         }
 
-        auto& nwiList = extList->mExternalServerWorldList.get();
+        auto& nwiList = raw(extList->mExternalServerWorldList);
 
         // Register each ExternalServer's AsynchronousIPResolver with ServerLocator so NetherNetServerLocator /
         // RakNetServerLocator actually enqueue their official discovery probes (just like vanilla's Servers tab).
         if (needProbe) {
             for (auto const& nwi : nwiList) {
-                auto const& es = nwi.mExternalServer.get();
-                if (es.mFutureIP.get().has_value()) {
+                auto const& es = raw(nwi.mExternalServer);
+                if (raw(es.mFutureIP).has_value()) {
                     try {
-                        locator.addCustomServer(*es.mFutureIP.get(), static_cast<int>(es.port));
+                        locator.addCustomServer(*raw(es.mFutureIP), static_cast<int>(es.port));
                     } catch (...) {
                     }
                 }
@@ -1458,8 +1462,8 @@ void JavaUIMod::syncBedrockServerLocator(ClientInstance& client, bool serversOpe
                 std::string const hostLower = toLowerAscii(sv.host);
                 bool              found     = false;
                 for (auto const& nwi : nwiList) {
-                    auto const& es = nwi.mExternalServer.get();
-                    if (toLowerAscii(es.address.get()) == hostLower && static_cast<int>(es.port) == static_cast<int>(sv.port)) {
+                    auto const& es = raw(nwi.mExternalServer);
+                    if (toLowerAscii(raw(es.address)) == hostLower && static_cast<int>(es.port) == static_cast<int>(sv.port)) {
                         found = true;
                         break;
                     }
@@ -1502,23 +1506,23 @@ void JavaUIMod::syncBedrockServerLocator(ClientInstance& client, bool serversOpe
 
         std::string summary;
         for (auto const& nwi : nwiList) {
-            auto const& es   = nwi.mExternalServer.get();
-            std::string host = es.address.get();
+            auto const& es   = raw(nwi.mExternalServer);
+            std::string host = raw(es.address);
             int const   portI = es.port;
             if (host.empty() || portI <= 0 || portI > 65535) continue;
             uint16_t const port = static_cast<uint16_t>(portI);
 
             ::WorldInfo::Status const st     = nwi.mStatus;
-            std::string               motd   = !isPlaceholderServerText(nwi.mWorldName.get())
-                                                 ? nwi.mWorldName.get()
-                                                 : (!isPlaceholderServerText(es.title.get()) ? es.title.get() : std::string{});
-            std::string const         ver    = !isPlaceholderServerText(nwi.mVersion.get())
-                                                 ? nwi.mVersion.get()
-                                                 : (!isPlaceholderServerText(es.version.get()) ? es.version.get() : std::string{});
+            std::string               motd   = !isPlaceholderServerText(raw(nwi.mWorldName))
+                                                 ? raw(nwi.mWorldName)
+                                                 : (!isPlaceholderServerText(raw(es.title)) ? raw(es.title) : std::string{});
+            std::string const         ver    = !isPlaceholderServerText(raw(nwi.mVersion))
+                                                 ? raw(nwi.mVersion)
+                                                 : (!isPlaceholderServerText(raw(es.version)) ? raw(es.version) : std::string{});
             int                       online = es.players;
             int                       maxP   = es.maxPlayers;
-            if (online <= 0 && !nwi.mPlayerCount.get().empty()) {
-                (void)parsePlayerCountText(nwi.mPlayerCount.get(), online, maxP);
+            if (online <= 0 && !raw(nwi.mPlayerCount).empty()) {
+                (void)parsePlayerCountText(raw(nwi.mPlayerCount), online, maxP);
             }
 
             bool const isOnline = (st == ::WorldInfo::Status::Online) || (static_cast<int>(es.protocol) > 0)
@@ -1537,7 +1541,7 @@ void JavaUIMod::syncBedrockServerLocator(ClientInstance& client, bool serversOpe
             if constexpr (kDiagRouteTrace) summary += host + ":" + std::to_string(port) + "(st=" + std::to_string(static_cast<int>(st))
                      + ",proto=" + std::to_string(static_cast<int>(es.protocol))
                      + ",p=" + std::to_string(online) + "/" + std::to_string(maxP)
-                     + ",pc='" + nwi.mPlayerCount.get() + "'"
+                     + ",pc='" + raw(nwi.mPlayerCount) + "'"
                      + ",m='" + motd + "');";
         }
 
@@ -2098,7 +2102,7 @@ bool JavaUIMod::renderMenuPass(
         try {
             auto gui = client.getGuiData();
             if (auto* g = gui.get().get(); g && g->mScreenSizeDataValid) {
-                auto const& csz = g->mScreenSizeData.get().clientScreenSize.get();
+                auto const& csz = raw(raw(g->mScreenSizeData).clientScreenSize);
                 if (std::isfinite(csz.x) && std::isfinite(csz.y) && csz.x >= 64.0f && csz.y >= 64.0f) {
                     mLastClientW.store(csz.x, std::memory_order_relaxed);
                     mLastClientH.store(csz.y, std::memory_order_relaxed);
@@ -2589,7 +2593,7 @@ void JavaUIMod::createWorld(ClientInstance& client, NewWorldOptions const& opts,
                 parsed = true;
             }
         }
-        settings.mSeed->mValue = seed;
+        raw(settings.mSeed).mValue = seed;
         bool const creative     = (opts.gameMode == NewWorldGameMode::Creative);
         bool const hardcore     = (opts.gameMode == NewWorldGameMode::Hardcore);
         settings.mGameType      = creative ? GameType::Creative : GameType::Survival;
@@ -2637,8 +2641,8 @@ void JavaUIMod::createWorld(ClientInstance& client, NewWorldOptions const& opts,
             packsAdded = PackBridge::addNewWorldPacks(
                 client,
                 opts.dataPacks,
-                settings.mNewWorldBehaviorPackIdentities.get(),
-                settings.mNewWorldResourcePackIdentities.get(),
+                raw(settings.mNewWorldBehaviorPackIdentities),
+                raw(settings.mNewWorldResourcePackIdentities),
                 mMod->getLogger()
             );
         }
@@ -2789,9 +2793,9 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     if (LevelSummary* sum = cache.getLevelSummary(act.world.levelId)) {
                         LevelSettings settings;
                         game._startLocalServerAsync(
-                            sum->mId.get(),
-                            sum->mName.get(),
-                            sum->mPremiumTemplateContentIdentity.get(),
+                            raw(sum->mId),
+                            raw(sum->mName),
+                            raw(sum->mPremiumTemplateContentIdentity),
                             settings,
                             nullptr,
                             StartIntent{}
@@ -3235,7 +3239,7 @@ bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl&
         if (tooltipPass.owner == &owner) return true;
         // An explicitly bound, different label belongs to a button/tab, not the hovered stack.
         if (auto const& bag = owner.mPropertyBag.get()) {
-            auto const& props = bag->mJsonValue.get();
+            auto const& props = raw(bag->mJsonValue);
             if (props.isMember("#hover_text")) {
                 auto label = props["#hover_text"].asString("");
                 if (!label.empty() && (tip.lines.empty() || !matchesTooltipTitle(label, tip.lines.front()))) return false;
@@ -3252,8 +3256,8 @@ bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl&
         tip.cursorY = ptr.y;
         // Finish Bedrock labels under their own alpha and clip before drawing the tooltip.
         // Preserve the enclosing pass's single saved clip slot across our nested guard.
-        if (!ctx.mTextToDraw.get().empty()) ctx.flushText(0.016f, std::nullopt);
-        auto& saved = ctx.mSavedOriginalClippingRectangle.get();
+        if (!raw(ctx.mTextToDraw).empty()) ctx.flushText(0.016f, std::nullopt);
+        auto& saved = raw(ctx.mSavedOriginalClippingRectangle);
         struct RestoreSlot {
             decltype(saved) slot;
             std::optional<glm::vec4> previous;

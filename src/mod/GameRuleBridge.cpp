@@ -1,5 +1,7 @@
 #include "mod/GameRuleBridge.h"
 
+#include "mod/LLCompat.h"
+
 #include <cctype>
 #include <string>
 #include <variant>
@@ -10,6 +12,8 @@
 #include <mc/world/level/LevelSettings.h>
 #include <mc/world/level/storage/GameRule.h>
 #include <mc/world/level/storage/GameRules.h>
+
+using llcompat::raw;
 
 namespace javaui::mod::GameRuleBridge {
 namespace {
@@ -25,7 +29,7 @@ bool equalsNoCase(std::string_view a, std::string_view b) noexcept {
 }
 
 std::vector<::GameRule>& rulesOf(LevelSettings& settings) {
-    return settings.mGameRules->mGameRules.get();
+    return raw(raw(settings.mGameRules).mGameRules);
 }
 
 } // namespace
@@ -36,9 +40,9 @@ std::vector<GameRuleValue> readDefaults(ll::io::Logger& log) noexcept {
         LevelSettings settings;
         std::string   skipped;
         for (auto const& rule : rulesOf(settings)) {
-            RuleVariant const& value = rule.mValue.get();
+            RuleVariant const& value = raw(rule.mValue);
             GameRuleValue      v;
-            v.name = rule.mName.get();
+            v.name = raw(rule.mName);
             if (rule.mType == ::GameRule::Type::Bool && std::holds_alternative<bool>(value)) {
                 v.kind    = GameRuleKind::Bool;
                 v.boolVal = std::get<bool>(value);
@@ -70,7 +74,7 @@ int applyOverrides(LevelSettings& settings, std::vector<GameRuleValue> const& ov
         for (auto const& o : overrides) {
             ::GameRule* target = nullptr;
             for (auto& rule : rules) {
-                if (equalsNoCase(rule.mName.get(), o.name)) {
+                if (equalsNoCase(raw(rule.mName), o.name)) {
                     target = &rule;
                     break;
                 }
@@ -81,7 +85,7 @@ int applyOverrides(LevelSettings& settings, std::vector<GameRuleValue> const& ov
                 continue;
             }
             RuleVariant const value = (o.kind == GameRuleKind::Bool) ? RuleVariant(o.boolVal) : RuleVariant(o.intVal);
-            auto const&       validate = target->mValidateValueCallback.get();
+            auto const&       validate = raw(target->mValidateValueCallback);
             if (validate) {
                 ::GameRule::ValidationError err{};
                 if (!validate(value, &err)) {
@@ -89,7 +93,7 @@ int applyOverrides(LevelSettings& settings, std::vector<GameRuleValue> const& ov
                     continue;
                 }
             }
-            target->mValue.get() = value;
+            raw(target->mValue) = value;
             if (target->mRequiresCheats) cheatRuleChanged = true;
             ++written;
         }

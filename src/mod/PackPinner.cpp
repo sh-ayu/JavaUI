@@ -1,5 +1,7 @@
 #include "mod/PackPinner.h"
 
+#include "mod/LLCompat.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -26,6 +28,8 @@
 #include <mc/resources/ResourcePackStack.h>
 #include <mc/scripting/modules/PackManifest.h>
 
+using llcompat::raw;
+
 namespace javaui::mod {
 namespace {
 
@@ -42,7 +46,7 @@ bool readEntryUuid(PackInstance const& pi, std::string& uuidOut) {
         if (!impl || !impl->mPack.get()) return false;
         auto const* manifest = impl->mPack.get()->mManifest.get();
         if (!manifest) return false;
-        uuidOut = toLowerAscii(manifest->mIdentity->mId->asString());
+        uuidOut = toLowerAscii(raw(raw(manifest->mIdentity).mId).asString());
         return true;
     } catch (...) {
         return false;
@@ -156,7 +160,7 @@ void PackPinner::onAfterCompose(void const* mgrVoid, void* outputStackVoid) noex
         mComposeObserved.store(true, std::memory_order_release);
         auto& output = *static_cast<ResourcePackStack*>(outputStackVoid);
         auto& repo   = client.getResourcePackRepository();
-        auto& vec    = output.mStack.get();
+        auto& vec    = raw(output.mStack);
 
         // Already present at index 0? Nothing to do.
         if (!vec.empty()) {
@@ -192,7 +196,7 @@ void PackPinner::onAfterCompose(void const* mgrVoid, void* outputStackVoid) noex
         auto const* manifest = chosenImpl->mPack.get()->mManifest.get();
         if (!manifest) return;
 
-        auto targetSp = repo.getResourcePackForPackId(manifest->mIdentity.get());
+        auto targetSp = repo.getResourcePackForPackId(raw(manifest->mIdentity));
         if (!targetSp) return;
 
         struct KeptEntry {
@@ -211,7 +215,7 @@ void PackPinner::onAfterCompose(void const* mgrVoid, void* outputStackVoid) noex
             k.pack         = pi.mPack.get();
             k.subpackIndex = pi.mSubpackIndex;
             k.settings     = pi.mPackSettings;
-            k.stats        = pi.mStats.get();
+            k.stats        = raw(pi.mStats);
             k.revision     = pi.mRevision;
             kept.push_back(std::move(k));
         }
@@ -233,7 +237,7 @@ void PackPinner::onAfterCompose(void const* mgrVoid, void* outputStackVoid) noex
                 size_t const prevSize = vec.size();
                 output.add(::PackInstance(k.pack, k.subpackIndex, false, k.settings), nn, false);
                 if (vec.size() > prevSize && vec.back().mPack.get() == k.pack) {
-                    vec.back().mStats.get() = k.stats;
+                    raw(vec.back().mStats) = k.stats;
                     vec.back().mRevision    = k.revision;
                 }
             }

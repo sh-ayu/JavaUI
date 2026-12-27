@@ -1,5 +1,7 @@
 #include "mod/PackBridge.h"
 
+#include "mod/LLCompat.h"
+
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -33,6 +35,8 @@
 #include <mc/scripting/modules/PackManifest.h>
 #include <mc/world/level/PackInstanceId.h>
 
+using llcompat::raw;
+
 // API notes (LeviLamina 26.60.10 headers):
 //  * IResourcePackRepository::getPacksByType / getVanillaPack / getResourcePacksPath are pure virtuals.
 //  * ResourcePackStack::deserialize(string_view, NotNullNonOwnerPtr<repo const>, optional<string>) is MCAPI: the
@@ -61,12 +65,12 @@ std::string toUtf8(std::filesystem::path const& p) {
 // pack_icon.png on disk: the pack's icon path when it is a readable file, else <pack folder>/pack_icon.png.
 std::string iconPathFor(::ResourcePack::Impl const& impl, ::PackManifest const& manifest) {
     std::error_code ec;
-    std::string const& iconPath = impl.mIconPath->value;
+    std::string const& iconPath = raw(impl.mIconPath).value;
     if (!iconPath.empty()) {
         auto const p = fromUtf8(iconPath);
         if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return toUtf8(p);
     }
-    std::string const& loc = manifest.mLocation->mPath->value;
+    std::string const& loc = raw(raw(manifest.mLocation).mPath).value;
     if (!loc.empty()) {
         auto const p = fromUtf8(loc) / "pack_icon.png";
         if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return toUtf8(p);
@@ -90,11 +94,11 @@ std::optional<Described> describe(::ResourcePack const* rp, ::PackType type = ::
     if (!manifest || manifest->mPackType != type || manifest->mIsHidden) return std::nullopt;
 
     Described d;
-    d.info.uuid        = toLower(manifest->mIdentity->mId->asString());
-    auto const& ver    = manifest->mIdentity->mVersion.get();
+    d.info.uuid        = toLower(raw(raw(manifest->mIdentity).mId).asString());
+    auto const& ver    = raw(raw(manifest->mIdentity).mVersion);
     d.info.version     = {static_cast<int>(ver.mMajor), static_cast<int>(ver.mMinor), static_cast<int>(ver.mPatch)};
-    d.info.name        = manifest->mName.get();
-    d.info.description = manifest->mDescription.get();
+    d.info.name        = raw(manifest->mName);
+    d.info.description = raw(manifest->mDescription);
     d.info.iconPath    = iconPathFor(*impl, *manifest);
     d.origin = static_cast<int>(manifest->mPackOrigin);
     switch (manifest->mPackOrigin) {
@@ -219,7 +223,7 @@ static bool installGlobalStack(ClientInstance& client, std::string const& json, 
         log.warn("JavaUI: ResourcePackStack::deserialize returned no stack; the change applies on the next start");
         return false;
     }
-    std::size_t const entries = stack->mStack.get().size();
+    std::size_t const entries = raw(stack->mStack).size();
     if (entries != requested) {
         log.warn("JavaUI: global pack stack incomplete ({}/{}), keeping current stack", entries, requested);
         return false;
@@ -422,22 +426,22 @@ int addNewWorldPacks(
             return nullptr;
         };
         std::set<std::string> rpUuids;
-        for (auto const& id : resourcePacks) rpUuids.insert(toLower(id.mPackId->mId->asString()));
+        for (auto const& id : resourcePacks) rpUuids.insert(toLower(raw(raw(id.mPackId).mId).asString()));
         for (auto const& p : topFirst) {
             ::PackManifest const* manifest = findManifest(::PackType::Behavior, p.uuid);
             if (!manifest) {
                 log.warn("JavaUI: behavior pack {} is no longer loaded; not added to the new world", p.uuid);
                 continue;
             }
-            behaviorPacks.emplace_back(manifest->mIdentity.get(), std::string());
+            behaviorPacks.emplace_back(raw(manifest->mIdentity), std::string());
             ++added;
             // Bedrock's own create screen also adds the resource packs a behavior pack depends on.
-            for (auto const& dep : manifest->mPackDependencies.get()) {
+            for (auto const& dep : raw(manifest->mPackDependencies)) {
                 if (dep.mPackType != ::PackType::Resources) continue;
-                std::string const depUuid = toLower(dep.mId->asString());
+                std::string const depUuid = toLower(raw(dep.mId).asString());
                 if (rpUuids.contains(depUuid)) continue;
                 if (::PackManifest const* rm = findManifest(::PackType::Resources, depUuid)) {
-                    resourcePacks.emplace_back(rm->mIdentity.get(), std::string());
+                    resourcePacks.emplace_back(raw(rm->mIdentity), std::string());
                     rpUuids.insert(depUuid);
                     log.info("JavaUI: resource pack {} added for behavior pack {} (dependency)", depUuid, p.uuid);
                 } else {

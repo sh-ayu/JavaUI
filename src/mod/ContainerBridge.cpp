@@ -1,5 +1,7 @@
 #include "mod/ContainerBridge.h"
 
+#include "mod/LLCompat.h"
+
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -41,8 +43,18 @@ static_assert(
     "ItemTransferAmount layout size mismatch against Bedrock SDK"
 );
 static_assert(alignof(RawItemTransferAmount) == alignof(ItemTransferAmount));
-static_assert(offsetof(RawItemTransferAmount, tag) == offsetof(ItemTransferAmount, mUnkc458f2));
-static_assert(offsetof(RawItemTransferAmount, value) == offsetof(ItemTransferAmount, mUnkfbc2b6));
+// The header's placeholder member names changed after LeviLamina 26.60.
+template <class T>
+consteval bool transferLayoutMatches() {
+    if constexpr (requires { &T::mUnkc458f2; }) {
+        return offsetof(RawItemTransferAmount, tag) == offsetof(T, mUnkc458f2)
+            && offsetof(RawItemTransferAmount, value) == offsetof(T, mUnkfbc2b6);
+    } else {
+        return offsetof(RawItemTransferAmount, tag) == offsetof(T, mUnk2f662f)
+            && offsetof(RawItemTransferAmount, value) == offsetof(T, mUnkd54b5e);
+    }
+}
+static_assert(transferLayoutMatches<ItemTransferAmount>());
 static_assert(offsetof(RawItemTransferAmount, fromMaxStackSize) == offsetof(ItemTransferAmount, mUnkf0fbfb));
 
 // Invoke ContainerScreenController::_handleDropItem without referencing ItemTransferAmount's
@@ -194,18 +206,18 @@ void ContainerBridge::refreshKeybinds() noexcept {
                 for (int i = 0; i < 9; ++i) {
                     std::string const   action = "key.hotbar." + std::to_string(i + 1);
                     ::Keymapping const& km     = layout->getKeymappingByAction(action);
-                    if (km.mAction.get() == action) {
+                    if (llcompat::raw(km.mAction) == action) {
                         anyRecognized            = true;
-                        auto const& keys         = km.mKeys.get();
+                        auto const& keys         = llcompat::raw(km.mKeys);
                         liveBinds.hotbarVks[i]   = keys.empty() ? 0 : sanitize(keys.front());
                     }
                 }
 
                 std::string const   dropAction = "key.drop";
                 ::Keymapping const& dropKm     = layout->getKeymappingByAction(dropAction);
-                if (dropKm.mAction.get() == dropAction) {
+                if (llcompat::raw(dropKm.mAction) == dropAction) {
                     anyRecognized     = true;
-                    auto const& keys  = dropKm.mKeys.get();
+                    auto const& keys  = llcompat::raw(dropKm.mKeys);
                     liveBinds.dropVk  = keys.empty() ? 0 : sanitize(keys.front());
                 }
 
@@ -434,7 +446,7 @@ void ContainerBridge::refreshHoveredTooltip(ContainerScreenController& ctrl) noe
 
     try {
         auto const& cursorSlot = ContainerScreenController::mCursorSlotData();
-        auto const& cursorItem = ctrl._getItemStack(cursorSlot.mCollectionName.get(), cursorSlot.mCollectionIndex);
+        auto const& cursorItem = ctrl._getItemStack(llcompat::raw(cursorSlot.mCollectionName), cursorSlot.mCollectionIndex);
         hasCursor              = !cursorItem.isNull() && cursorItem.mCount > 0;
     } catch (...) {
     }
@@ -573,7 +585,7 @@ void ContainerBridge::executeActionOnController(
             std::string const rawId  = targetItem.getRawNameId();
             short const       dmgVal = targetItem.getDamageValue();
 
-            auto const& containers = mgr->mContainers.get();
+            auto const& containers = llcompat::raw(mgr->mContainers);
             auto        it         = containers.find(act.targetSlot.collection);
             if (it == containers.end() || !it->second) return;
             auto model = static_cast<std::weak_ptr<ContainerModel> const&>(it->second->mContainerModel).lock();

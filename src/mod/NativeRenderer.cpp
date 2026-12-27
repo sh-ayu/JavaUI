@@ -1,5 +1,7 @@
 #include "mod/NativeRenderer.h"
 
+#include "mod/LLCompat.h"
+
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -27,6 +29,8 @@
 #include <mc/deps/minecraft_renderer/renderer/TexturePtr.h>
 #include <mc/deps/renderer/Camera.h>
 #include <mc/deps/renderer/MatrixStack.h>
+
+using llcompat::raw;
 
 namespace javaui::mod {
 namespace {
@@ -108,15 +112,15 @@ NativeRenderer::NativeRenderer(
     }
     try {
         // Prefer classic crisp Minecraft bitmap font (matches Java Edition Mojangles typography)
-        mPrimaryFont = ctx.mDebugTextFontHandle.get().mDefaultFont.get();
+        mPrimaryFont = raw(ctx.mDebugTextFontHandle).mDefaultFont.get();
         if (client) {
             try {
                 auto repo = client->getMinecraftGame().getFontRepository().get();
                 if (repo) {
-                    if (auto* uf = repo->mUIFontHandle.get().mDefaultFont.get()) {
+                    if (auto* uf = raw(repo->mUIFontHandle).mDefaultFont.get()) {
                         mPrimaryFont = uf;
                     }
-                    if (auto* uni = repo->mUnicodeFontHandle.get().mDefaultFont.get()) {
+                    if (auto* uni = raw(repo->mUnicodeFontHandle).mDefaultFont.get()) {
                         mUnicodeFont = uni;
                     }
                 }
@@ -262,8 +266,8 @@ void NativeRenderer::drawTextTransformed(
         flush();
         ScreenContext& screen = mCtx.mScreenContext;
         mce::Camera&   camera = screen.camera;
-        MatrixStack&   stack  = camera.worldMatrixStack.get();
-        if (stack.stack->empty()) {
+        MatrixStack&   stack  = raw(camera.worldMatrixStack);
+        if (raw(stack.stack).empty()) {
             fallback();
             return;
         }
@@ -286,7 +290,7 @@ void NativeRenderer::drawTextTransformed(
 
         auto  ref    = stack.push(false);
         auto& top    = stack.getTop();
-        top._m.get() = top._m.get() * xf;
+        raw(top._m) = raw(top._m) * xf;
 
         float const lineH  = 9.0f;
         float const yStart = local.y0 + std::max(0.0f, (local.height() - lineH) * 0.5f);
@@ -379,7 +383,7 @@ bool NativeRenderer::drawVanillaTexture(
         glm::vec2 uvSize(u1 - u0, v1 - v0);
         auto const& texData = tex.mClientTexture.get();
         if (!texData) return false;
-        mCtx.drawImage(texData->mClientTexture.get(), pos, size, uv, uvSize, false);
+        mCtx.drawImage(raw(texData->mClientTexture), pos, size, uv, uvSize, false);
         static HashedString const kUiMat("ui_textured_and_glcolor");
         mCtx.flushImages(toMceColor(tint), tint.a, kUiMat);
         return true;
@@ -412,7 +416,7 @@ bool NativeRenderer::drawVanillaTextureTiled(
                 glm::vec2 size(w, h);
                 glm::vec2 uv(0.0f, 0.0f);
                 glm::vec2 uvSize(w / tile, h / tile);
-                mCtx.drawImage(texData->mClientTexture.get(), pos, size, uv, uvSize, false);
+                mCtx.drawImage(raw(texData->mClientTexture), pos, size, uv, uvSize, false);
             }
         }
         static HashedString const kUiMat("ui_textured_and_glcolor");
@@ -441,7 +445,7 @@ bool NativeRenderer::drawRawFileTexture(
         glm::vec2 uvSize(1.0f, 1.0f);
         auto const& texData = tex.mClientTexture.get();
         if (!texData) return false;
-        mCtx.drawImage(texData->mClientTexture.get(), pos, size, uv, uvSize, false);
+        mCtx.drawImage(raw(texData->mClientTexture), pos, size, uv, uvSize, false);
         static HashedString const kUiMat("ui_textured_and_glcolor");
         mCtx.flushImages(toMceColor(tint), tint.a, kUiMat);
         return true;
