@@ -14,6 +14,8 @@ Android向けの試用版も別パッケージで用意しています。[Androi
 
 ![ワールドに入るときの地形読み込み画面](assets/loading.png)
 
+気に入ったら、GitHub で Star を付けてもらえると励みになります。
+
 ## 導入
 
 1. ゲームを終了し、リリースから `JavaUI-client-windows-x64.zip` をダウンロードします。

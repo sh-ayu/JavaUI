@@ -14,6 +14,8 @@ An Android preview is available as a separate package: see [Android (preview)](#
 
 ![Terrain loading screen while entering a world](assets/loading.png)
 
+If you enjoy JavaUI, a star on GitHub helps other players find it.
+
 ## Install
 
 1. Close Minecraft and download `JavaUI-client-windows-x64.zip` from Releases.
