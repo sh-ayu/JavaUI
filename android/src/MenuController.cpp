@@ -264,6 +264,16 @@ bool MenuController::beforeView(ViewKind kind, void* view, void* context) {
     if (!mReady || kind == ViewKind::Ignored) return false;
     double const t = now();
     if (kind == ViewKind::Other) {
+        auto name = objects::screenName(view);
+        name = name.substr(0, name.find(' '));
+        name.remove_prefix(name.rfind('.') + 1);
+        if (name == "modal_screen" || name.ends_with("_modal_screen") || name == "ip_safety_screen"
+            || name == "online_safety_screen" || name == "user_confirm_dialog_screen") {
+            std::lock_guard lock(mMutex);
+            if (isLoading(t) && mContext.loadingKind == ui::LoadingContextKind::Server) {
+                mBusyUntil = std::max(mBusyUntil, t + 5.0);
+            }
+        }
         mLastOther = t;
         return false;
     }
@@ -443,13 +453,17 @@ bool MenuController::beforeDisconnect(void* view, void* context, double t) {
     return !mHideDisconnect;
 }
 
-void MenuController::afterView(ViewKind kind, void* context) {
+void MenuController::afterView(ViewKind kind, void* view, void* context) {
     if (!mReady) return;
     if (kind == ViewKind::Hud) mHud.afterHud(context);
     if (kind != ViewKind::Title && kind != ViewKind::Pause && kind != ViewKind::Progress) return;
     std::lock_guard lock(mMutex);
     if (kind == ViewKind::Progress) {
-        if (mHideProgress) drawLoading(context, now());
+        if (mHideProgress) {
+            // Restore while this view is still live. A different view may render next.
+            mProgressHider.restore(objects::rootControl(view));
+            drawLoading(context, now());
+        }
         return;
     }
     // Only on Bedrock's own title / pause screen that the player chose to see.

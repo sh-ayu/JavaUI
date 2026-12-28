@@ -116,7 +116,7 @@ void renderDetour(void* view, void* context) {
     logNewScreen(name);
     if (controller->beforeView(kind, view, context) || leaveOutWhileQuitting(view)) return;
     renderOriginal(view, context);
-    controller->afterView(kind, context);
+    controller->afterView(kind, view, context);
 }
 
 bool updateDetour(void* client, bool first, bool second) {

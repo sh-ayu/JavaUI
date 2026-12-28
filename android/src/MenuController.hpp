@@ -50,7 +50,7 @@ public:
     // Called for every ScreenView before Bedrock draws it. True: the Java menu was drawn, skip Bedrock's drawing.
     bool beforeView(ViewKind kind, void* view, void* context);
     // Called after Bedrock drew the view.
-    void afterView(ViewKind kind, void* context);
+    void afterView(ViewKind kind, void* view, void* context);
     HudController& hud() noexcept { return mHud; }
     // Called before Bedrock opens a route. True: do not open it. Takes no lock: our own actions open routes too.
     bool dropRoute(std::string const& route) noexcept;

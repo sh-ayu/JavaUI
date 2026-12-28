@@ -653,12 +653,16 @@ void testProgressScreen() {
 
     state::ProgressHider hider;
     CHECK(!state::hasPopup(root.at()));
+    title.str(0x20, "popup_dialog");
+    CHECK(state::hasPopup(root.at()));
+    title.str(0x20, "title");
     CHECK(hider.hide(root.at()));
     CHECK(flags(background) == hidden && flags(title) == hidden && flags(panel) == hidden);
     CHECK(flags(root) == visible && flags(content) == visible && flags(factory) == visible); // a dialog can appear
     title.put(0x18, visible); // the game shows it again
     CHECK(hider.hide(root.at()) && flags(title) == hidden);
 
+    hider.restore(panel.at()); // unrelated view must not discard the original state
     factory.vec(0x90, inFactory.at(), 16);
     inFactory.ptr(0, dialog.at());
     CHECK(state::hasPopup(root.at()));

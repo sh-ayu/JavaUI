@@ -38,7 +38,7 @@ inline bool hasPopup(void* root) {
         [](void* control, std::string_view name) {
             if (name == kPopupFactory) return readVector(control, kControlChildren, 16, 4096).count > 0;
             // The dialog itself, or the buttons only a dialog has.
-            return name.find("resource_pack_download") != std::string_view::npos || name == "middle_button" || name == "bottom_button";
+            return name == "popup_dialog" || name.find("resource_pack_download") != std::string_view::npos || name == "middle_button" || name == "bottom_button";
         },
         budget
     );
@@ -113,7 +113,7 @@ public:
     }
     // Shows again what hide() has hidden, as far as it still exists.
     void restore(void* root) {
-        if (mHidden.empty()) return;
+        if (root != mRoot || mHidden.empty()) return;
         int budget = kMaxControls;
         walkControls(
             root,
