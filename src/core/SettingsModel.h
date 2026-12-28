@@ -31,4 +31,9 @@ struct GameSettingItem {
 
 std::vector<GameSettingItem> buildDefaultSettingsList();
 
+// Java's frame rate slider (260 = unlimited) <-> Bedrock's option (0 = unlimited). Bedrock replaces a value that is
+// not one of its choices, so the nearest choice is written.
+int   frameRateToOption(float slider, std::vector<int> const& choices) noexcept;
+float frameRateFromOption(int value) noexcept;
+
 } // namespace javaui

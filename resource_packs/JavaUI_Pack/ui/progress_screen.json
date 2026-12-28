@@ -1,0 +1,215 @@
+{
+  "namespace": "progress",
+  "javaui_message": {
+    "type": "stack_panel",
+    "size": [
+      "100% - 6px",
+      "100%c"
+    ],
+    "controls": [
+      {
+        "description": {
+          "type": "label",
+          "text": "$description_text",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "text_alignment": "center",
+          "size": [
+            "100%",
+            "default"
+          ],
+          "layer": 6,
+          "bindings": [
+            {
+              "binding_name": "$description_text"
+            }
+          ],
+          "font_type": "javaui"
+        }
+      },
+      {
+        "warning": {
+          "type": "label",
+          "text": "$description_text2",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "text_alignment": "center",
+          "size": [
+            "100%",
+            "default"
+          ],
+          "layer": 6,
+          "bindings": [
+            {
+              "binding_name": "$description_text2"
+            }
+          ],
+          "visible": "$has_second_line",
+          "font_type": "javaui"
+        }
+      }
+    ]
+  },
+  "resource_pack_download_popup_base": {
+    "size": [
+      "100%",
+      "100%"
+    ],
+    "min_size": [
+      0,
+      0
+    ],
+    "variables": [
+      {
+        "requires": "$use_top_button",
+        "$javaui_body_size": [
+          "100%",
+          "100% - 76px"
+        ],
+        "$javaui_panel_size": [
+          308,
+          142
+        ]
+      }
+    ],
+    "$javaui_body_size|default": [
+      "100%",
+      "100% - 52px"
+    ],
+    "controls": [
+      {
+        "shade@online_safety.javaui_flat": {
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.55
+        }
+      },
+      {
+        "javaui_pack_panel": {
+          "type": "panel",
+          "size": "$javaui_panel_size",
+          "max_size": [
+            "94%",
+            "94%"
+          ],
+          "layer": 2,
+          "controls": [
+            {
+              "title": {
+                "type": "label",
+                "text": "$title_text",
+                "color": [
+                  1,
+                  1,
+                  1
+                ],
+                "shadow": true,
+                "text_alignment": "center",
+                "size": [
+                  "100%",
+                  "default"
+                ],
+                "layer": 6,
+                "anchor_from": "top_middle",
+                "anchor_to": "top_middle",
+                "offset": [
+                  0,
+                  4
+                ],
+                "font_type": "javaui"
+              }
+            },
+            {
+              "message@common.scrolling_panel": {
+                "anchor_from": "top_middle",
+                "anchor_to": "top_middle",
+                "offset": [
+                  0,
+                  25
+                ],
+                "size": "$javaui_body_size",
+                "layer": 2,
+                "$scrolling_content": "progress.javaui_message",
+                "$show_background": false,
+                "$always_handle_scrolling": true
+              }
+            },
+            {
+              "top_optional_button@popup_dialog.javaui_action": {
+                "$caption": "$top_button_text",
+                "$pressed_button_name": "$top_button_press",
+                "anchor_from": "bottom_middle",
+                "anchor_to": "bottom_middle",
+                "offset": [
+                  0,
+                  -24
+                ],
+                "ignored": "(not $use_top_button)",
+                "size": [
+                  "100%",
+                  20
+                ]
+              }
+            },
+            {
+              "middle_button@popup_dialog.javaui_action": {
+                "$caption": "$middle_button_text",
+                "$pressed_button_name": "$middle_button_press",
+                "anchor_from": "bottom_left",
+                "anchor_to": "bottom_left",
+                "offset": [
+                  0,
+                  0
+                ],
+                "size": [
+                  "50% - 4px",
+                  20
+                ],
+                "$javaui_caption_scale": 0.75
+              }
+            },
+            {
+              "bottom_button@popup_dialog.javaui_static": {
+                "anchor_from": "bottom_right",
+                "anchor_to": "bottom_right",
+                "$caption": "$bottom_button_text",
+                "$pressed_button_name": "$bottom_button_press",
+                "size": [
+                  "50% - 4px",
+                  20
+                ],
+                "offset": [
+                  0,
+                  0
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "max_size": [
+      "100%",
+      "100%"
+    ],
+    "$javaui_panel_size|default": [
+      308,
+      112
+    ]
+  }
+}

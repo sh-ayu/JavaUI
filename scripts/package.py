@@ -79,18 +79,32 @@ def main():
     require(pack["header"]["uuid"] in code and pack["header"]["version"] == pack["modules"][0]["version"],
             "Check companion pack identity")
     runtime = {"JavaUI.dll": dll, "manifest.json": ROOT / "manifest.json", "LICENSE": ROOT / "LICENSE"}
+    for notice in ["LICENSE", "THIRD_PARTY_NOTICES.txt"]:
+        runtime["licenses/ppo/" + notice] = ROOT / "vendor/ppo" / notice
     for filename in ["manifest.json", "ui/chest_screen.json", "ui/furnace_screen.json",
-                     "ui/hud_screen.json", "ui/inventory_screen.json", "ui/ui_common.json"]:
+                     "ui/hud_screen.json", "ui/inventory_screen.json", "ui/ui_common.json", "ui/online_safety_screen.json",
+                     "ui/popup_dialog.json", "ui/progress_screen.json"]:
         relative = PACK + filename
         src = ROOT / relative
         require(src.read_bytes() == (BIN / relative).read_bytes(), "Stale pack file " + relative)
         json.loads(re.sub(r"(?m)^\s*//.*$", "", read(src)))
         runtime[relative] = src
 
+    solid = PACK + "textures/javaui/solid.png"
+    require((ROOT / solid).read_bytes() == (BIN / solid).read_bytes(), "Stale dialog texture")
+    runtime[solid] = ROOT / solid
+    progress = json.loads(read(ROOT / PACK / "ui/progress_screen.json"))["resource_pack_download_popup_base"]
+    require(progress["max_size"] == ["100%", "100%"], "Pack dialog inherits the vanilla half-width cap")
+    flat = json.loads(read(ROOT / PACK / "ui/online_safety_screen.json"))["javaui_flat"]
+    require(flat["texture"] == "textures/javaui/solid" and not flat["keep_ratio"], "Invalid dialog fill")
+
     source = {k: v for k, v in runtime.items() if k != "JavaUI.dll"}
     for name in [".gitignore", "README.md", "README_JA.md", "CHANGELOG.md", "lip.toml", "tooth.json",
                  "assets/icon.png", "assets/loading.png", "scripts/package.py", "xmake.lua"]:
         source[name] = ROOT / name
+    for path in (ROOT / "vendor/ppo").rglob("*"):
+        if path.is_file() and (path.suffix in [".cpp", ".h", ".txt", ".md"] or path.name == "LICENSE"):
+            source[path.relative_to(ROOT).as_posix()] = path
     for pattern in ["src/*/*.cpp", "src/*/*.h", "tests/*.cpp"]:
         for path in ROOT.glob(pattern):
             source[path.relative_to(ROOT).as_posix()] = path

@@ -35,6 +35,7 @@ class JavaUIMod {
 public:
     static JavaUIMod& instance() noexcept;
 
+    bool useEmbeddedPpo() const { return mConfig.enabled && mConfig.embeddedPpo; }
     bool load(ll::mod::NativeMod& self) noexcept;
     bool enable(ll::mod::NativeMod& self) noexcept;
     bool disable(ll::mod::NativeMod& self) noexcept;
@@ -87,6 +88,7 @@ private:
         DeleteWorld,          // world.levelId: ILevelListCache::deleteLevel
         RefreshWorlds,
         RefreshServers,
+        ReadSettings,
         ApplySetting,
         SaveConfig,
         ClearInputSuspend,
@@ -94,6 +96,7 @@ private:
         Respawn,
         CreateWorld,
         RequestPacks,   // resource pack screen opened: list the packs (PackBridge::collect)
+        SavePriority, OpenPriorityFolder,
         ApplyPacks,     // its Done / Esc with a changed list: PackBridge::apply(packs)
         OpenPackFolder, // its "Open Pack Folder"
         RequestGameRules,   // Edit Game Rules opened: Bedrock's default rules (GameRuleBridge::readDefaults)
@@ -110,6 +113,7 @@ private:
         NewWorldOptions   newWorld;
         ui::VanillaSettingsPage settingsPage = ui::VanillaSettingsPage::Default; // OpenVanillaSettings
         std::vector<PackInfo> packs;
+        PriorityProfiles profiles;
     };
 
     struct PendingReconnect {
@@ -124,6 +128,8 @@ private:
         std::string serverName;
         double      startedAtSec{0.0};
         double      lastJoinScreenSec{0.0}; // last frame the joining progress screen was visible
+        double      lastDialogSec{-1.0e9};  // last frame Bedrock asked something on a screen of its own
+        double      lastNativeInputSec{-1.0e9};
     };
 
     void clearServerJoinAttemptLocked() noexcept;
@@ -169,6 +175,15 @@ private:
     // Diagnostics for the post-exit window: which views reached the UI render events and what we did.
     void noteExitViewLocked(std::string_view view, std::string_view effective, int before, int cancelled, int after) noexcept;
     void flushExitViewStatsLocked(char const* reason) noexcept;
+    bool keepingJoinResultLocked() const noexcept;
+    // An unreachable server: Bedrock tears the join down without an exit event or a disconnect packet.
+    void failJoinWithoutEventLocked(double nowSec) noexcept;
+    // Bedrock still has work to do for an ended join: starting another one now would collide with it.
+    bool joinTeardownBusy(ClientInstance& client, double nowSec) noexcept;
+    void tickDeferredStart(ClientInstance& client, double nowSec) noexcept;
+    // JavaUI's size on screen follows only its own GUI scale setting, not Bedrock's.
+    float drawScale(ClientInstance& client, int percent, float width, float height) noexcept;
+    std::atomic<float> mLoggedDrawScale{0.0f};
     void openPostExitCoverLocked(ui::LiveMenuContext& ctx, double nowSec) noexcept;
 
     struct HttpProbeGuard;
@@ -181,6 +196,7 @@ private:
     double                            mPackRestoreFirstTry{-1.0};
     double                            mPackRestoreNextTry{0.0};
     bool                              mDeferredGlobalStack{false}; // client thread only
+    bool                              mTitleRecompose{false};      // client thread only: packs changed at the title
 
     std::atomic<bool>                 mShutdown{false};
     bool mClientUpdateInstalled{false};
@@ -220,6 +236,8 @@ private:
     std::array<bool, 8>               mConsumedMouseButtons{};
     bool                              mTemporaryVanillaReturn{false};
     bool                              mSawNonStartSinceTempBypass{false};
+    // Bedrock's settings opened from JavaUI: 1 opened, 2 their route is current, 3 left again.
+    std::atomic<int>                  mSettingsHandoff{0};
     bool                              mResumePending{false};
     double                            mResumeRequestedAtSec{0.0};
     double                            mResumeLastPopSec{0.0};
@@ -258,6 +276,18 @@ private:
     bool                              mSessionReachedWorld{false}; // clean HUD seen since the last connect
     bool                              mSessionRemote{false};       // current/last world is a remote server
     double                            mLastJoinScreenSeenSec{-1.0e9};
+    // Only a detected dialog yields back to Java on dismissal. Unknown UI and timeout keep native controls.
+    bool                              mBedrockProgress{false};
+    bool                              mJoinPopupOpen{false};
+    double                            mJoinCoveredSinceSec{-1.0}; // the Java connecting screen covers it since then
+    // A join that was cancelled or has failed goes on in Bedrock and reports its own error seconds later.
+    std::atomic<double>               mLateJoinErrorUntilSec{0.0};
+    std::atomic<double>               mLateWaitUntilSec{0.0};     // it is still to be expected until then
+    std::optional<PendingAction>      mDeferredStart;             // world / server chosen while a join is torn down
+    double                            mDeferredStartSinceSec{0.0};
+    double                            mProgressViewDrawnSec{-1.0e9}; // the Java menu was drawn on Bedrock's progress view
+    std::atomic<double>               mLateTeardownUntilSec{0.0}; // that error was ignored; Bedrock's saving screen follows
+    std::atomic<double>               mDisconnectRouteSec{-1.0e9}; // Bedrock reported a lost connection
     double                            mUserLeaveRequestedSec{-1.0e9};
     // Until then a join cancelled from the connecting screen returns to the server list (not the title, not the
     // Disconnected screen). 0 = no cancel pending.
@@ -286,6 +316,12 @@ private:
     std::optional<ReceivedDisconnect> mLastDisconnectPacket;
     std::atomic<bool>                 mDisconnectHookInstalled{false};
     std::atomic<bool>                 mTooltipHookInstalled{false};
+    std::atomic<bool>                 mFontHookInstalled{false};
+    bool                              mRoutePushHook{false};   // enable / disable only
+    bool                              mRouteGoBackHook{false};
+    bool                              mRouteTraceHook{false};
+    double                            mPauseBelowSinceSec{-1.0e9}; // Bedrock's pause screen draws without being the top scene
+    double                            mPauseBelowLastSec{-1.0e9};
     std::atomic<bool>                 mOreUIHookInstalled{false};
     std::atomic<bool>                 mRouteHooksInstalled{false};
     std::atomic<bool>                 mRouteBlockingReady{false}; // _pushRoute and goBack hooks both installed

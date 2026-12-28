@@ -16,7 +16,8 @@ public:
         MinecraftUIRenderContext& ctx,
         ClientInstance*           client,
         float                     originX = 0.0f,
-        float                     originY = 0.0f
+        float                     originY = 0.0f,
+        float                     guiScale = 1.0f
     ) noexcept;
     ~NativeRenderer() override;
 
@@ -77,6 +78,7 @@ private:
     Font*                     mUnicodeFont{nullptr};
     float                     mOriginX{0.0f};
     float                     mOriginY{0.0f};
+    float                     mScale;
     float                     mSavedTextAlpha{1.0f};
     bool                      mHasSavedTextAlpha{false};
     bool                      mHasPendingText{false};

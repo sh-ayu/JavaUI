@@ -323,6 +323,27 @@ UiStyle parseUiStyle(std::string_view s) noexcept {
     return UiStyle::Modern_1_20_5;
 }
 
+float JavaUIConfig::effectiveScale(int percent, float width, float height) noexcept {
+    // Keep the two-column options accessible without changing the original 100% layout.
+    float const limit = std::max(1.0f, std::min(width / 320.0f, height / 240.0f));
+    return std::min(std::clamp(percent, 50, 150) / 100.0f, limit);
+}
+
+float JavaUIConfig::automaticGuiScale(float clientWidth, float clientHeight) noexcept {
+    // GuiData::calculateOptimalGuiScaleIndex (1.26.60, desktop).
+    float const fit = std::min(std::floor(clientWidth / 376.0f), std::floor(clientHeight / 250.0f));
+    return std::clamp(fit, 1.0f, 8.0f);
+}
+
+float JavaUIConfig::effectiveScale(int percent, float width, float height, float clientWidth, float clientHeight) noexcept {
+    if (!(std::isfinite(clientWidth) && std::isfinite(clientHeight) && clientWidth >= 64.0f && clientHeight >= 64.0f)) {
+        return effectiveScale(percent, width, height);
+    }
+    float const automatic = automaticGuiScale(clientWidth, clientHeight);
+    float const current   = clientWidth / width; // pixels per Bedrock UI unit
+    return effectiveScale(percent, clientWidth / automatic, clientHeight / automatic) * automatic / current;
+}
+
 JavaUIConfig JavaUIConfig::defaults() {
     return JavaUIConfig{};
 }
@@ -343,6 +364,9 @@ JavaUIConfig JavaUIConfig::parseJson(std::string_view jsonText, bool* parsed) {
     if (auto* v = root.find("schemaVersion")) loadedSchema = v->asInt(1);
     cfg.schemaVersion = 2;
     if (auto* v = root.find("enabled")) cfg.enabled = v->asBool(cfg.enabled);
+    if (auto* v = root.find("guiScalePercent")) cfg.guiScalePercent = std::clamp(v->asInt(100), 50, 150);
+    if (auto* v = root.find("embeddedPpo")) cfg.embeddedPpo = v->asBool(false);
+    if (auto* v = root.find("lastPackPage")) cfg.lastPackPage = v->asString("");
     if (auto* v = root.find("uiStyle")) cfg.uiStyle = parseUiStyle(v->asString("modern_1_20_5"));
     if (auto* v = root.find("vanillaToggleKeyVk")) {
         cfg.vanillaToggleKeyVk = std::clamp(v->asInt(cfg.vanillaToggleKeyVk), 0, 255);
@@ -356,6 +380,7 @@ JavaUIConfig JavaUIConfig::parseJson(std::string_view jsonText, bool* parsed) {
         if (auto* v = m->find("replaceLoadingScreen")) cfg.menu.replaceLoadingScreen = v->asBool(cfg.menu.replaceLoadingScreen);
         if (auto* v = m->find("replaceDeathScreen")) cfg.menu.replaceDeathScreen = v->asBool(cfg.menu.replaceDeathScreen);
         if (auto* v = m->find("replaceDisconnect")) cfg.menu.replaceDisconnect = v->asBool(cfg.menu.replaceDisconnect);
+        if (auto* v = m->find("allowGraphicsSwitch")) cfg.menu.allowGraphicsSwitch = v->asBool(cfg.menu.allowGraphicsSwitch);
         if (auto* v = m->find("showJavaSplash")) cfg.menu.showJavaSplash = v->asBool(cfg.menu.showJavaSplash);
         if (auto* v = m->find("showVersionFooter")) cfg.menu.showVersionFooter = v->asBool(cfg.menu.showVersionFooter);
         if (auto* v = m->find("autoImportServersTxt")) cfg.menu.autoImportServersTxt = v->asBool(cfg.menu.autoImportServersTxt);
@@ -446,6 +471,9 @@ std::string JavaUIConfig::toJson() const {
     os << "{\n";
     os << "  \"schemaVersion\": " << schemaVersion << ",\n";
     os << "  \"enabled\": " << boolStr(enabled) << ",\n";
+    os << "  \"guiScalePercent\": " << guiScalePercent << ",\n";
+    os << "  \"embeddedPpo\": " << boolStr(embeddedPpo) << ",\n";
+    os << "  \"lastPackPage\": " << escapeJson(lastPackPage) << ",\n";
     os << "  \"uiStyle\": " << escapeJson(toString(uiStyle)) << ",\n";
     os << "  \"vanillaToggleKeyVk\": " << vanillaToggleKeyVk << ",\n";
     os << "  \"verboseLog\": " << boolStr(verboseLog) << ",\n";
@@ -457,6 +485,7 @@ std::string JavaUIConfig::toJson() const {
     os << "    \"replaceLoadingScreen\": " << boolStr(menu.replaceLoadingScreen) << ",\n";
     os << "    \"replaceDeathScreen\": " << boolStr(menu.replaceDeathScreen) << ",\n";
     os << "    \"replaceDisconnect\": " << boolStr(menu.replaceDisconnect) << ",\n";
+    os << "    \"allowGraphicsSwitch\": " << boolStr(menu.allowGraphicsSwitch) << ",\n";
     os << "    \"showJavaSplash\": " << boolStr(menu.showJavaSplash) << ",\n";
     os << "    \"showVersionFooter\": " << boolStr(menu.showVersionFooter) << ",\n";
     os << "    \"autoImportServersTxt\": " << boolStr(menu.autoImportServersTxt) << ",\n";

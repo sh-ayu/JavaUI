@@ -68,6 +68,9 @@ void syncSavedCopy(std::filesystem::path const& globalPacksJson, std::filesystem
 using PpoRestackFn = bool (*)();
 PpoRestackFn ppoRestackFunction() noexcept;
 
+// Title screen only: composes the active packs again and lets Bedrock reload its resources (setStack alone does not).
+void recomposeAtTitle(ClientInstance& client, ll::io::Logger& log) noexcept;
+
 // The behavior packs for the Data Packs screen of Create New World: every user / development / marketplace
 // behavior pack as available, and the fixed Default (Bedrock's vanilla data) as the only selected entry.
 std::optional<PackSelection> collectBehavior(ClientInstance& client, ll::io::Logger& log);

@@ -1,4 +1,6 @@
 #include "mod/PackBridge.h"
+#include "mod/PriorityHost.h"
+#include <chrono>
 
 #include "mod/LLCompat.h"
 
@@ -65,15 +67,18 @@ std::string toUtf8(std::filesystem::path const& p) {
 // pack_icon.png on disk: the pack's icon path when it is a readable file, else <pack folder>/pack_icon.png.
 std::string iconPathFor(::ResourcePack::Impl const& impl, ::PackManifest const& manifest) {
     std::error_code ec;
+    // Packs of mods are located relative to the instance folder ("./mods/...").
+    auto const file = [&ec](std::filesystem::path const& p) -> std::string {
+        auto const full = std::filesystem::absolute(p, ec);
+        return !ec && std::filesystem::is_regular_file(full, ec) ? toUtf8(full.lexically_normal()) : std::string{};
+    };
     std::string const& iconPath = raw(impl.mIconPath).value;
     if (!iconPath.empty()) {
-        auto const p = fromUtf8(iconPath);
-        if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return toUtf8(p);
+        if (auto found = file(fromUtf8(iconPath)); !found.empty()) return found;
     }
     std::string const& loc = raw(raw(manifest.mLocation).mPath).value;
     if (!loc.empty()) {
-        auto const p = fromUtf8(loc) / "pack_icon.png";
-        if (p.is_absolute() && std::filesystem::is_regular_file(p, ec)) return toUtf8(p);
+        if (auto found = file(fromUtf8(loc) / "pack_icon.png"); !found.empty()) return found;
     }
     return {};
 }
@@ -239,6 +244,20 @@ static bool installGlobalStack(ClientInstance& client, std::string const& json, 
     return ok;
 }
 
+void recomposeAtTitle(ClientInstance& client, ll::io::Logger& log) noexcept {
+    try {
+        auto const start = std::chrono::steady_clock::now();
+        priority::refreshAtTitle();
+        client.getResourcePackManager()._composeFullStack();
+        log.info(
+            "JavaUI: resource packs recomposed at the title in {}ms",
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()
+        );
+    } catch (...) {
+        log.warn("JavaUI: recomposing the resource packs at the title failed");
+    }
+}
+
 void applySavedAtTitle(ClientInstance& client, std::filesystem::path const& path, ll::io::Logger& log) noexcept {
     try {
         auto const json = readFile(path);
@@ -370,7 +389,9 @@ void syncSavedCopy(std::filesystem::path const& globalPacksJson, std::filesystem
     }
 }
 
+extern "C" bool ppo_request_full_restack() noexcept;
 PpoRestackFn ppoRestackFunction() noexcept {
+    if (priority::embedded()) return &ppo_request_full_restack;
     // Looked up each time (cheap) so a missing or older PackPriorityOverride simply yields nullptr.
     HMODULE const mod = GetModuleHandleW(L"PackPriorityOverride.dll");
     if (!mod) return nullptr;

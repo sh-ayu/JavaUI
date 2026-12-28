@@ -37,6 +37,7 @@ struct MenuModuleConfig {
     bool replaceLoadingScreen = true;
     bool replaceDeathScreen   = true; // Java DeathScreen instead of Bedrock's OreUI death screen
     bool replaceDisconnect    = true;
+    bool allowGraphicsSwitch  = true; // Turn on Bedrock's in-game graphics mode switching (at the title screen)
     bool showJavaSplash       = true;
     bool showVersionFooter    = true;
     bool autoImportServersTxt = true;
@@ -83,6 +84,14 @@ struct ContainerModuleConfig {
 struct JavaUIConfig {
     int                   schemaVersion      = 2;
     bool                  enabled            = true;
+    int guiScalePercent = 100;
+    static float effectiveScale(int percent, float width, float height) noexcept;
+    // Bedrock's automatic GUI scale for a window size in pixels (GUI scale setting at its default).
+    static float automaticGuiScale(float clientWidth, float clientHeight) noexcept;
+    // effectiveScale for drawing into Bedrock's UI space (width x height), whatever GUI scale Bedrock uses there.
+    static float effectiveScale(int percent, float width, float height, float clientWidth, float clientHeight) noexcept;
+    bool                  embeddedPpo = false;
+    std::string           lastPackPage; // resource pack screen: "" = Bedrock's global packs, "ppo", "ppo:<server or world>"
     UiStyle               uiStyle            = UiStyle::Modern_1_20_5;
     int                   vanillaToggleKeyVk = 0x78; // VK_F9 (0 = disabled; avoids ModMenuBE/MercuryUI F8)
     bool                  verboseLog         = false;

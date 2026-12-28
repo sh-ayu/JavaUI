@@ -15,16 +15,38 @@ option("with_mod")
     set_description("Build the LeviLamina client mod DLL")
 option_end()
 
+add_requires("miniz", "nlohmann_json v3.12.0")
 if has_config("with_mod") then
     add_requires("levilamina 26.60.10", {configs = {target_type = "client"}})
     add_requires("levibuildscript")
 end
+
+option("ppo_core_src")
+    set_default("vendor/ppo/src")
+    set_description("PPO source root containing core/ (bundled by default)")
+option_end()
+
+-- PPO's portable library is shared by the DLL and the headless tests.
+target("ppo_core")
+    set_kind("static")
+    set_languages("c++20")
+    local ppo_src = get_config("ppo_core_src") or "vendor/ppo/src"
+    add_files(path.join(ppo_src, "core/*.cpp"))
+    add_includedirs(ppo_src, {public = true})
+    add_packages("miniz", "nlohmann_json", {public = true})
+    if is_plat("windows") then
+        set_toolchains("clang-cl")
+        set_runtimes("MD")
+        add_defines("NOMINMAX", "UNICODE", "_HAS_CXX23=1")
+        add_cxflags("/utf-8")
+    end
 
 -- Core + UI screens: ZERO LeviLamina dependency (fast compile + standalone unit tests).
 target("javaui_core")
     set_kind("static")
     set_languages("c++20")
     add_files("src/core/*.cpp", "src/ui/*.cpp")
+    add_deps("ppo_core", {public = true})
     add_includedirs("src", {public = true})
     if is_plat("windows") then
         set_runtimes("MD")
@@ -57,11 +79,14 @@ target("JavaUI")
     add_rules("@levibuildscript/modpacker", {
         modName = "JavaUI",
         modFile = "JavaUI.dll",
-        modVersion = "1.0.3",
+        modVersion = "1.1.0",
         modPlatform = "client"
     })
     add_files("src/core/*.cpp", "src/ui/*.cpp", "src/mod/*.cpp")
     add_includedirs("src")
+    add_files("vendor/ppo/src/mod/*.cpp")
+    add_deps("ppo_core")
+    add_includedirs(get_config("ppo_core_src") or "vendor/ppo/src", "vendor/ppo/src")
     add_packages("levilamina")
     set_symbols("debug")
     if is_plat("windows") then

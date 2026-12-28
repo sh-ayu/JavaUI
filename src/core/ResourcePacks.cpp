@@ -326,4 +326,15 @@ std::string packDisplayText(std::string_view text, std::string_view fallback) {
     return std::string(text);
 }
 
+std::string packDisplayName(std::string_view text, std::string_view fallback) {
+    std::string out;
+    for (char const c : packDisplayText(text, fallback)) {
+        bool const space = c == ' ' || c == '\n' || c == '\r' || c == '\t';
+        if (!space) out += c;
+        else if (!out.empty() && out.back() != ' ') out += ' ';
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 } // namespace javaui

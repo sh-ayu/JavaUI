@@ -1,0 +1,227 @@
+{
+  "namespace": "online_safety",
+  "javaui_flat": {
+    "type": "image",
+    "texture": "textures/javaui/solid",
+    "keep_ratio": false,
+    "size": [
+      "100%",
+      "100%"
+    ]
+  },
+  "javaui_face@online_safety.javaui_flat": {
+    "color": "$rim",
+    "controls": [
+      {
+        "light@online_safety.javaui_flat": {
+          "size": [
+            "100% - 2px",
+            "100% - 2px"
+          ],
+          "color": [
+            0.64,
+            0.64,
+            0.64
+          ],
+          "layer": 1
+        }
+      },
+      {
+        "shade@online_safety.javaui_flat": {
+          "size": [
+            "100% - 3px",
+            "100% - 3px"
+          ],
+          "offset": [
+            0.5,
+            0.5
+          ],
+          "color": [
+            0.21,
+            0.21,
+            0.21
+          ],
+          "layer": 2
+        }
+      },
+      {
+        "fill@online_safety.javaui_flat": {
+          "size": [
+            "100% - 4px",
+            "100% - 5px"
+          ],
+          "offset": [
+            0,
+            -0.5
+          ],
+          "color": "$face",
+          "layer": 3
+        }
+      }
+    ]
+  },
+  "javaui_choice@common.button": {
+    "size": [
+      "50% - 4px",
+      20
+    ],
+    "$button_tts_name": "$caption",
+    "controls": [
+      {
+        "default@online_safety.javaui_face": {
+          "$rim": [
+            0,
+            0,
+            0
+          ],
+          "$face": [
+            0.44,
+            0.44,
+            0.44
+          ]
+        }
+      },
+      {
+        "hover@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.49,
+            0.49,
+            0.49
+          ]
+        }
+      },
+      {
+        "pressed@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.32,
+            0.32,
+            0.32
+          ]
+        }
+      },
+      {
+        "caption": {
+          "type": "label",
+          "text": "$caption",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "layer": 6,
+          "font_type": "javaui"
+        }
+      }
+    ]
+  },
+  "online_safety_description": {
+    "color": [
+      1,
+      1,
+      1
+    ],
+    "shadow": true,
+    "text_alignment": "center",
+    "font_type": "javaui"
+  },
+  "javaui_warning": {
+    "type": "panel",
+    "size": [
+      "92%",
+      "90%"
+    ],
+    "max_size": [
+      308,
+      156
+    ],
+    "layer": 101,
+    "$heading|default": "onlinePlay.notRated",
+    "variables": [
+      {
+        "requires": "$is_editor_mode_enabled",
+        "$heading": "onlinePlay.editor.notRated"
+      }
+    ],
+    "controls": [
+      {
+        "heading": {
+          "type": "label",
+          "anchor_from": "top_middle",
+          "anchor_to": "top_middle",
+          "text": "$heading",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "size": [
+            "100%",
+            "default"
+          ],
+          "text_alignment": "center",
+          "font_type": "javaui"
+        }
+      },
+      {
+        "message@online_safety.online_safety_label_panel": {
+          "offset": [
+            0,
+            26
+          ],
+          "size": [
+            "100%",
+            "100% - 60px"
+          ]
+        }
+      },
+      {
+        "continue@online_safety.javaui_choice": {
+          "anchor_from": "bottom_left",
+          "anchor_to": "bottom_left",
+          "$caption": "onlinePlay.proceed",
+          "$pressed_button_name": "button.proceed"
+        }
+      },
+      {
+        "back@online_safety.javaui_choice": {
+          "anchor_from": "bottom_right",
+          "anchor_to": "bottom_right",
+          "$caption": "onlinePlay.Back",
+          "$pressed_button_name": "button.back"
+        }
+      }
+    ]
+  },
+  "online_safety_screen_content": {
+    "controls": [
+      {
+        "dim@online_safety.javaui_flat": {
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.62
+        }
+      },
+      {
+        "warning@online_safety.javaui_warning": {}
+      },
+      {
+        "gamepad_helpers@online_safety.gamepad_helpers": {}
+      }
+    ]
+  }
+}

@@ -3,6 +3,7 @@
 #include "core/JavaUIConfig.h"
 #include "core/RakNetPinger.h"
 #include "core/ResourcePacks.h"
+#include "core/PriorityProfiles.h"
 #include "core/SettingsModel.h"
 #include "core/TextEdit.h"
 #include "core/WorldCreation.h"
@@ -37,6 +38,17 @@ enum class MenuScreenId {
     DataPacks,     // Java PackSelectionScreen for data packs (Create New World > More > Data Packs): behavior packs
 };
 
+// Bedrock may briefly return to start_screen before the failed join finishes saving.
+constexpr bool keepJoinResult(MenuScreenId screen, bool cleanupPending) noexcept {
+    return cleanupPending && (screen == MenuScreenId::Disconnect || screen == MenuScreenId::Servers);
+}
+
+// The same teardown a few seconds late, after the player has moved on: whatever menu is open stays.
+constexpr bool keepMenuDuringLateTeardown(MenuScreenId screen) noexcept {
+    return screen != MenuScreenId::None && screen != MenuScreenId::Loading && screen != MenuScreenId::Pause
+        && screen != MenuScreenId::Death;
+}
+
 enum class LoadingContextKind {
     World,
     Server,
@@ -67,7 +79,7 @@ struct LiveMenuContext {
     std::string        disconnectBody;
     bool               deathHardcore   = false;
     double             deathElapsedSec = 0.0; // time since the death screen opened (Java: buttons after 1s)
-    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.0.3)";
+    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.1.0)";
     // Bedrock's own square 24x24 settings icons from its installed new UI (data/gui/dist/hbui/assets), as UTF-8
     // file paths; empty when not found (JavaUI's pixel drawings are used then).
     std::string        languageIconPath;
@@ -107,6 +119,8 @@ struct MenuCallbacks {
     std::function<void(std::string const&)>                  setClipboard; // text boxes: Ctrl+C / Ctrl+X
     // Resource pack screen: collect the packs (answered later through MenuRouter::setPackLists), apply the
     // new global pack list (top = highest priority), and open the resource pack folder.
+    std::function<void(PriorityProfiles)> onSavePriority;
+    std::function<void()> onPriorityFolder;
     std::function<void()>                                    onRequestPacks;
     std::function<void(std::vector<PackInfo> const&)>        onApplyPacks;
     std::function<void()>                                    onOpenPackFolder;
@@ -146,7 +160,7 @@ public:
     void setWorlds(std::vector<LocalWorldEntry> worlds);
     void setSettings(std::vector<GameSettingItem> settings);
     // The packs the resource pack screen lists (from the game thread). Ignored unless that screen waits for them.
-    void setPackLists(PackSelection lists);
+    void setPackLists(PackSelection lists, PriorityProfiles profiles = {});
     // Bedrock's default game rules (from a fresh LevelSettings, game thread). Ignored unless the Edit Game Rules
     // screen waits for them; an empty list means they could not be read.
     void setGameRuleDefaults(std::vector<GameRuleValue> rules);
@@ -294,6 +308,11 @@ private:
         int  index = 0;
         bool overlay = false; // Java PackEntry#showHoverOverlay
     };
+    PriorityProfiles mPriority;
+    size_t mPriorityPage = 0;
+    PackSelection mGlobalDraft;
+    void switchPriorityPage();
+    void openRememberedPackPage(); // the page the resource pack screen was last on
     PackSelection                mPacks;
     std::vector<PackInfo>        mPacksInitial;
     bool                         mPacksLoaded    = false;

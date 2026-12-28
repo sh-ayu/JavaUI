@@ -1,5 +1,6 @@
 #include "mod/OptionsBridge.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <string>
@@ -9,6 +10,7 @@
 #include <mc/client/game/ClientInstance.h>
 #include <mc/client/options/IOptionRegistry.h>
 #include <mc/options/option_types/BoolOption.h>
+#include <mc/options/option_types/IntOption.h>
 #include <mc/options/option_types/Option.h>
 #include <mc/options/option_types/OptionID.h>
 #include <mc/options/option_types/OptionType.h>
@@ -19,7 +21,6 @@ namespace {
 bool mapSettingToOptionId(std::string const& id, OptionID& out) noexcept {
     if (id == "fov") { out = OptionID::FieldOfView; return true; }
     if (id == "render_distance") { out = OptionID::ViewDistance; return true; }
-    if (id == "max_fps") { out = OptionID::MaxFramerate; return true; }
     if (id == "gamma") { out = OptionID::Gamma; return true; }
     if (id == "fullscreen") { out = OptionID::Fullscreen; return true; }
     if (id == "vsync") { out = OptionID::Vsync; return true; }
@@ -34,6 +35,76 @@ bool mapSettingToOptionId(std::string const& id, OptionID& out) noexcept {
     if (id == "invert_y") { out = OptionID::InvertMouse; return true; }
     if (id == "auto_jump") { out = OptionID::AutoJump; return true; }
     return false;
+}
+
+Option* findOption(IOptionRegistry& reg, OptionID id, OptionType type, OptionType alternative) {
+    if (!reg.isValidOption(id)) return nullptr;
+    auto found = reg.getIfValid(id);
+    if (!found.has_value() || !*found || !(*found)->mImpl.get()) return nullptr;
+    OptionType const actual = (*found)->mImpl.get()->mOptionType;
+    return actual == type || actual == alternative ? *found : nullptr;
+}
+
+BoolOption* graphicsSwitchOption(IOptionRegistry& reg) {
+    return static_cast<BoolOption*>(findOption(reg, OptionID::GraphicsModeSwitch, OptionType::Boolean, OptionType::Boolean));
+}
+
+IntOption* intOption(IOptionRegistry& reg, OptionID id) {
+    return static_cast<IntOption*>(findOption(reg, id, OptionType::Int, OptionType::Enum));
+}
+
+// Goes through the options only, as Bedrock's own settings do: the change handler of GraphicsMode applies the mode.
+// Do not call IAdvancedGraphicsOptions: in 1.26.60 its SDK vtable is 5 slots off, so canSwitchGraphicsModeInGame()
+// runs isRayTracingAvailable() and setGraphicsMode() runs setLightingModel().
+// The chosen mode is the option's value. IOptionRegistry::getGraphicsMode() also asks the renderer, which follows a
+// switch to Vibrant Visuals only later, so right after set() it does not tell whether the mode is supported.
+bool graphicsMode(ClientInstance& client, GameSettingItem& item, bool apply) {
+    auto& reg    = client.getOptions();
+    auto* option = intOption(reg, OptionID::GraphicsMode);
+    if (!option) return false;
+    auto const* allowed = graphicsSwitchOption(reg);
+    bool const  locked  = (client.hasLevel() || client.isPlaying()) && !(allowed && allowed->mValue);
+    int const   current = option->mValue;
+    constexpr int kRayTraced = static_cast<int>(GraphicsMode::RayTraced);
+    if (current < 0 || current > kRayTraced) return false;
+    if (apply) {
+        if (locked || current == kRayTraced || item.cycleIndex < 0 || item.cycleIndex >= kRayTraced) return false;
+        option->set(item.cycleIndex, true);
+        reg.saveIfNeeded();
+        return option->mValue == item.cycleIndex;
+    }
+    item.cycleIndex = current;
+    if (current == kRayTraced) item.cycleLabels.push_back("graphics.rtx");
+    if (locked || current == kRayTraced) {
+        item.cycleLabels = {item.cycleLabels.at(item.cycleIndex)};
+        item.cycleIndex = 0;
+    }
+    return true;
+}
+
+// Bedrock keeps one limit for Vibrant Visuals and one for the other modes. The slider sets both.
+bool readFrameRate(IOptionRegistry& reg, GameSettingItem& item) {
+    auto const* mode   = intOption(reg, OptionID::GraphicsMode);
+    bool const  vv     = mode && mode->mValue == static_cast<int>(GraphicsMode::Advanced);
+    auto const* option = intOption(reg, vv ? OptionID::MaxFramerateVibrantVisuals : OptionID::MaxFramerate);
+    if (!option) return false;
+    item.floatVal = frameRateFromOption(option->mValue);
+    return true;
+}
+
+bool applyFrameRate(IOptionRegistry& reg, float slider) {
+    int  found = 0;
+    bool all   = true;
+    for (auto const id : {OptionID::MaxFramerate, OptionID::MaxFramerateVibrantVisuals}) {
+        auto* option = intOption(reg, id);
+        if (!option) continue;
+        int const value = frameRateToOption(slider, option->mPossibleValues);
+        option->set(value, true);
+        ++found;
+        all = all && option->mValue == value;
+    }
+    reg.saveIfNeeded();
+    return found > 0 && all;
 }
 
 bool readRaw(IOptionRegistry& reg, OptionID id, std::string& out) noexcept {
@@ -58,6 +129,14 @@ void OptionsBridge::readFromClient(ClientInstance& client, std::vector<GameSetti
         IOptionRegistry& reg = client.getOptions();
 
         for (auto& it : items) {
+            if (it.id == "graphics_mode") {
+                if (!graphicsMode(client, it, false)) it.cycleLabels.clear();
+                continue;
+            }
+            if (it.id == "max_fps") {
+                readFrameRate(reg, it);
+                continue;
+            }
             if (it.category == "JavaUI") continue;
             OptionID oid{};
             if (!mapSettingToOptionId(it.id, oid)) continue;
@@ -78,8 +157,27 @@ void OptionsBridge::readFromClient(ClientInstance& client, std::vector<GameSetti
     }
 }
 
+bool OptionsBridge::allowGraphicsSwitch(ClientInstance& client) noexcept {
+    try {
+        if (client.hasLevel() || client.isPlaying()) return false;
+        auto& reg = client.getOptions();
+        auto* option = graphicsSwitchOption(reg);
+        if (!option || option->mValue) return false;
+        option->set(true, true); // notifies the engine like Bedrock's own toggle
+        reg.saveIfNeeded();
+        return option->mValue;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool OptionsBridge::applyToClient(ClientInstance& client, GameSettingItem const& it) noexcept {
     try {
+        if (it.id == "graphics_mode") {
+            auto request = it;
+            return graphicsMode(client, request, true);
+        }
+        if (it.id == "max_fps") return applyFrameRate(client.getOptions(), it.floatVal);
         if (it.category == "JavaUI") return false;
         IOptionRegistry& reg = client.getOptions();
 

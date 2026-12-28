@@ -20,7 +20,9 @@ if is_plat("android") then
         set_languages("c++20")
         set_runtimes("c++_shared")
         add_files("src/*.cpp", "../src/core/*.cpp", "../src/ui/*.cpp")
-        add_includedirs("src", "../src")
+        -- The shared resource pack screen reads PPO profiles; Android itself has no PPO.
+        add_files("../vendor/ppo/src/core/Config.cpp", "../vendor/ppo/src/core/UiPanel.cpp")
+        add_includedirs("src", "../src", "../vendor/ppo/src")
         add_packages("preloader", "fmt", "nlohmann_json")
         add_links("log", "dl")
         -- std::stop_token in core/WorldScanner is still behind this switch in NDK r28's libc++.
@@ -38,8 +40,9 @@ else
         set_languages("c++20")
         add_undefines("NDEBUG")
         add_packages("nlohmann_json")
-        add_includedirs("src", "../src")
+        add_includedirs("src", "../src", "../vendor/ppo/src")
         add_files("tests/AndroidLogicTests.cpp", "../src/core/*.cpp", "../src/ui/*.cpp")
+        add_files("../vendor/ppo/src/core/Config.cpp", "../vendor/ppo/src/core/UiPanel.cpp")
         add_tests("default")
         if is_plat("windows") then
             add_cxflags("/W4", "/utf-8")

@@ -8,6 +8,7 @@
 #include "core/InventoryActions.h"
 #include "core/JavaTheme.h"
 #include "core/JavaUIConfig.h"
+#include "core/JoinDialogs.h"
 #include "core/Lang.h"
 #include "core/RakNetPinger.h"
 #include "core/ResourcePacks.h"
@@ -22,6 +23,9 @@
 #include "ui/TabListRenderer.h"
 #include "ui/TooltipRenderer.h"
 
+#include "core/PackImporter.h"
+#include <filesystem>
+#include <random>
 #include <cassert>
 #include <chrono>
 #include <fstream>
@@ -95,6 +99,99 @@ public:
 void testConfigDefaultsAndBackwardCompat() {
     auto def = JavaUIConfig::defaults();
     assert(def.enabled == true);
+    assert(!JavaUIConfig::parseJson("{}").embeddedPpo);
+    assert(JavaUIConfig::parseJson("{}").guiScalePercent == 100);
+    assert(JavaUIConfig::parseJson(R"({"guiScalePercent":0})").guiScalePercent == 50);
+    assert(JavaUIConfig::parseJson(R"({"guiScalePercent":999})").guiScalePercent == 150);
+    assert(JavaUIConfig::effectiveScale(150, 640, 360) == 1.5f);
+    assert(JavaUIConfig::effectiveScale(150, 400, 320) == 1.25f);
+    assert(JavaUIConfig::effectiveScale(100, 300, 200) == 1.0f);
+    assert(JavaUIConfig::effectiveScale(50, 300, 200) == 0.5f);
+    // The size on screen (draw scale x Bedrock's scale) does not depend on Bedrock's GUI scale.
+    assert(JavaUIConfig::automaticGuiScale(2560, 1440) == 5.0f && JavaUIConfig::automaticGuiScale(1920, 1080) == 4.0f);
+    assert(JavaUIConfig::automaticGuiScale(200, 100) == 1.0f && JavaUIConfig::automaticGuiScale(9999, 9999) == 8.0f);
+    for (int percent : {50, 60, 100, 150}) {
+        float const expected = JavaUIConfig::effectiveScale(percent, 512, 288) * 5.0f;
+        for (float bedrock : {1.0f, 2.5f, 3.0f, 4.0f, 5.0f}) {
+            float const draw = JavaUIConfig::effectiveScale(percent, 2560 / bedrock, 1440 / bedrock, 2560, 1440);
+            assert(std::abs(draw * bedrock - expected) < 0.001f);
+        }
+    }
+    assert(JavaUIConfig::effectiveScale(60, 512, 288, 0, 0) == JavaUIConfig::effectiveScale(60, 512, 288));
+    // Frame rate: 0 is Bedrock's unlimited, and only its own choices are written.
+    std::vector<int> const rates{0, 30, 60, 120, 144, 240};
+    assert(frameRateToOption(260, rates) == 0 && frameRateFromOption(0) == 260.0f);
+    assert(frameRateToOption(30, rates) == 30 && frameRateToOption(110, rates) == 120 && frameRateToOption(250, rates) == 240);
+    assert(frameRateToOption(110, {}) == 110 && frameRateFromOption(144) == 144.0f);
+    assert(JavaUIConfig::parseJson("{}").menu.allowGraphicsSwitch);
+    assert(!JavaUIConfig::parseJson(R"({"menu":{"allowGraphicsSwitch":false}})").menu.allowGraphicsSwitch);
+    def.menu.allowGraphicsSwitch = false;
+    assert(!JavaUIConfig::parseJson(def.toJson()).menu.allowGraphicsSwitch);
+    def.menu.allowGraphicsSwitch = true;
+    def.embeddedPpo = true;
+    assert(JavaUIConfig::parseJson(def.toJson()).embeddedPpo);
+    std::string cfgText = R"({"packs":[{"source":"A","enabled":true}],"servers":[{"match":"example","packs":["B"]}],"unknown":42})";
+    std::string statusText = R"({"hookInstalled":true,"localWorld":true,"currentServer":"World [local]","stagedPacks":[{"source":"A","uuid":"a-id"},{"source":"B","uuid":"b-id"}]})";
+    auto profiles = readProfiles(cfgText, statusText, true);
+    assert(profiles.pages.size() == 3 && !profiles.dirty());
+    assert(profiles.pages[2].match == "World");
+    assert(!profiles.liveReload);
+    assert(readProfiles(R"({"hotReload":{"allowExternalRestack":true,"diagComposeTrace":true}})", statusText, true).liveReload);
+    assert(profiles.pages[1].packs.selected.at(0).uuid == "B");
+    assert(profiles.pages[1].packs.select(0));
+    assert(profiles.pages[2].packs.unselect(0));
+    assert(profiles.dirty() && !mergeProfiles(profiles, cfgText + " "));
+    auto merged = mergeProfiles(profiles, cfgText);
+    assert(merged && merged->find("unknown") != std::string::npos);
+    auto reread = readProfiles(*merged, statusText, true);
+    assert(reread.pages[0].packs.selected.size() == 1);
+    assert(reread.pages[1].packs.selected.at(0).uuid == "A");
+    assert(reread.pages[1].packs.selected.at(1).uuid == "B");
+    assert(reread.pages[2].packs.selected.empty());
+    assert(readProfiles(cfgText, "{}", false).pages.empty());
+    {
+        // The world is matched by its own name while the status shows the server name.
+        std::string const cfg = R"({"packs":[],"servers":[{"match":"My World","packs":["B"]}]})";
+        std::string const st  = R"({"hookInstalled":true,"localWorld":true,"currentServer":"Player [local]","activeProfile":"My World","stagedPacks":[{"source":"B","uuid":"b-id"}]})";
+        auto const p = readProfiles(cfg, st, true);
+        assert(p.pages.size() == 2 && p.active == 1 && p.pages[p.active].match == "My World");
+    }
+    {
+        // Turning PPO off removes its staged copies, and nothing that merely has their name.
+        namespace fs = std::filesystem;
+        auto const root = fs::temp_directory_path() / ("javaui_ppo_test_" + std::to_string(std::random_device{}()));
+        auto const pack = [&](char const* dir, char const* uuid) {
+            fs::create_directories(root / dir);
+            std::ofstream(root / dir / "manifest.json") << R"({"format_version":2,"header":{"name":"x","uuid":")" << uuid
+                << R"(","version":[1,0,0]},"modules":[{"type":"resources","uuid":"11111111-1111-4111-8111-111111111111","version":[1,0,0]}]})";
+        };
+        char const* const a1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        char const* const b1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        pack("stage/ours", a1);
+        pack("stage/replaced", b1);
+        pack("stage/JavaUI_Pack", b1);
+        pack("outside", a1);
+        std::ofstream(root / "stage" / ppo::kManagedFileName) << R"({"version":1,"dirs":{"ours":{"source":"a","uuid":")" << a1
+            << R"("},"replaced":{"source":"r","uuid":")" << a1 << R"("},"JavaUI_Pack":{"source":"j","uuid":")" << a1
+            << R"("},"../outside":{"source":"o","uuid":")" << a1 << R"("},"..":{"source":"p","uuid":")" << a1 << R"("}}})";
+        ppo::ImportOptions off;
+        off.srcDir   = root / "packs";
+        off.stageDir = root / "stage";
+        off.enabled  = false;
+        auto const result = ppo::importPacks(off);
+        assert(result.errors.empty() && result.warnings.size() == 4);
+        assert(!fs::exists(root / "stage/ours") && fs::exists(root / "stage/replaced/manifest.json"));
+        assert(fs::exists(root / "stage/JavaUI_Pack/manifest.json") && fs::exists(root / "outside/manifest.json"));
+        fs::remove_all(root);
+    }
+    assert(profiles.active == 0 && reread.active == 2 && readProfiles(*merged, statusText, false).active == 0);
+    assert(packDisplayName("very round \nby looshy", "") == "very round by looshy" && packDisplayName("a  b\r\n", "") == "a b");
+    {
+        std::string const state = R"({"hookInstalled":true,"stagedPacks":[{"source":"a.mcpack","uuid":"u-a","name":"A"},{"source":"b.mcpack","uuid":"u-b","name":"B"}]})";
+        auto const withIcons = readProfiles(R"({"packs":[]})", state, false, {{"u-b", "C:/b.png"}});
+        assert(withIcons.pages.size() == 1 && withIcons.pages[0].packs.available.size() == 2);
+        for (auto const& p : withIcons.pages[0].packs.available) assert(p.iconPath == (p.name == "B" ? "C:/b.png" : ""));
+    }
     assert(def.uiStyle == UiStyle::Modern_1_20_5);
     assert(def.menu.enabled && def.hud.enabled && def.tab.enabled && def.container.enabled);
     assert(def.container.shortcutsEnabled && def.container.shortcutHotbarSwap && def.container.shortcutOffhandSwap);
@@ -603,6 +700,48 @@ void testMenuRouterScreensAndStyleSwitch() {
     router.openScreen(MenuScreenId::OptionsHub);
     router.render(r, 640.0f, 360.0f, ptr, ctx, 2.0);
     assert(r.clipDepth == 0);
+
+    {
+        auto local = JavaUIConfig::defaults();
+        int saves = 0;
+        MenuCallbacks callbacks;
+        callbacks.onConfigChanged = [&] { ++saves; };
+        callbacks.onApplySetting = [](auto const&) { assert(false); };
+        MenuRouter options(local, pinger, std::move(callbacks));
+        options.openScreen(MenuScreenId::OptionsHub);
+        options.render(r, 640, 360, ptr, ctx, 2.1);
+        assert(options.onMouseDown(350, 40, 0, 2.2, ctx));
+        options.render(r, 640, 360, ptr, ctx, 2.3);
+        assert(options.onMouseDown(170, 45, 0, 2.4, ctx));
+        options.onMouseMove(310, 45, ctx);
+        assert(local.guiScalePercent == 100 && saves == 0);
+        assert(options.onMouseUp(310, 45, 0));
+        assert(local.guiScalePercent == 150 && saves == 1);
+        assert(JavaUIConfig::parseJson(local.toJson()).guiScalePercent == 150);
+        options.render(r, 640 / 1.5f, 240, ptr, ctx, 2.5);
+        assert(options.onMouseDown(62, 45, 0, 2.6, ctx));
+        assert(options.onMouseUp(62, 45, 0));
+        assert(local.guiScalePercent == 50 && saves == 2);
+    }
+
+    {
+        auto local = JavaUIConfig::defaults();
+        std::vector<int> modes;
+        MenuCallbacks callbacks;
+        callbacks.onApplySetting = [&](GameSettingItem const& item) {
+            assert(item.id == "graphics_mode");
+            modes.push_back(item.cycleIndex);
+        };
+        MenuRouter video(local, pinger, std::move(callbacks));
+        video.openScreen(MenuScreenId::OptionsHub);
+        video.render(r, 640, 360, ptr, ctx, 2.0);
+        assert(video.onMouseDown(200, 120, 0, 2.1, ctx));
+        for (int i = 0; i < 3; ++i) {
+            video.render(r, 640, 360, ptr, ctx, 3.0 + i);
+            assert(video.onMouseDown(360, 45, 0, 3.1 + i, ctx));
+        }
+        assert((modes == std::vector<int>{1, 2, 0}));
+    }
 
     // Interactive click navigation test: Title -> Singleplayer -> Esc -> Title -> Multiplayer -> Esc -> Title
     bool refreshedWorlds  = false;
@@ -1116,6 +1255,8 @@ void testResourcePacks() {
     int                   applies  = 0;
     std::vector<PackInfo> applied;
     MenuCallbacks         cbs;
+    PriorityProfiles saved;
+    cbs.onSavePriority = [&](PriorityProfiles profiles) { saved = std::move(profiles); };
     cbs.onRequestPacks = [&]() { ++requests; };
     cbs.onApplyPacks   = [&](std::vector<PackInfo> const& p) {
         ++applies;
@@ -1189,6 +1330,69 @@ void testResourcePacks() {
     ctx.inWorld = false;
     ctx.packLiveReload = false;
     assert(!sawNotice());
+    PriorityProfiles pages;
+    pages.pages.push_back(PriorityProfile{"", PackSelection{{a}, {}}});
+    pages.pages.push_back(PriorityProfile{"test.world", PackSelection{{b}, {}}});
+    router.setPackLists(PackSelection{{a,b}, {c,def}}, pages);
+    auto press = [&](char const* label) {
+        MockRenderer r;
+        frame(r);
+        assert(clickLabel(router, r, label, ctx, 5.0));
+    };
+    press("Global Resources");
+    press("PPO: Common");
+    { MockRenderer r; frame(r); }
+    router.onMouseDown(120.f, 60.f, 0, 5.0, ctx);
+    press("PPO: test.world");
+    press("Done");
+    assert(saved.pages.size() == 2 && saved.pages[0].packs.selected.empty());
+    assert(saved.pages[1].packs.selected.at(0) == b);
+    assert(applies == 2); // Only the two earlier Bedrock edits applied.
+    // The screen opens again on the page it was left on; a page that is gone falls back to PPO's common one.
+    auto reopen = [&](PriorityProfiles const& with) {
+        press("Resource Packs...");
+        router.setPackLists(PackSelection{{a, b}, {c, def}}, with);
+    };
+    auto shows = [&](char const* label) {
+        MockRenderer r;
+        frame(r);
+        return std::any_of(r.texts.begin(), r.texts.end(), [&](auto const& t) { return t == label; });
+    };
+    assert(cfg.lastPackPage.empty()); // the last press went round to Bedrock's global packs
+    reopen(pages);
+    assert(shows("Global Resources"));
+    press("Global Resources");
+    press("PPO: Common");
+    press("Done");
+    assert(cfg.lastPackPage == "ppo:test.world" && JavaUIConfig::parseJson(cfg.toJson()).lastPackPage == "ppo:test.world");
+    reopen(pages);
+    assert(shows("PPO: test.world"));
+    press("Done");
+    assert(applies == 2);
+    PriorityProfiles common;
+    common.pages.push_back(PriorityProfile{"", PackSelection{{a}, {}}});
+    reopen(common);
+    assert(shows("PPO: Common"));
+    press("PPO: Common");
+    assert(shows("Global Resources") && cfg.lastPackPage.empty());
+    press("Done");
+    reopen(common);
+    assert(shows("Global Resources"));
+    press("Done");
+    cfg.lastPackPage = "ppo";
+    reopen({});
+    press("Done");
+    assert(applies == 2);
+    // A world with packs of its own opens on that page, and the common page says that it is not used there.
+    pages.active = 1;
+    ctx.inWorld = true;
+    reopen(pages);
+    assert(shows("PPO: test.world"));
+    press("PPO: test.world");
+    press("Global Resources");
+    assert(shows("PPO: Common") && shows("\"test.world\" has its own packs, so this page is not used here"));
+    press("Done");
+    ctx.inWorld = false;
 }
 bool sawText(MockRenderer const& r, std::string_view text) {
     for (auto const& t : r.texts) {
@@ -1583,9 +1787,118 @@ void testWorldScanCancellation() {
     fs::remove_all(root);
 }
 
+struct FakeControl {
+    std::string                               name;
+    std::vector<std::shared_ptr<FakeControl>> children;
+    bool                                      visible = true;
+};
+struct FakeAccess {
+    static std::string const& name(FakeControl const& c) { return c.name; }
+    static auto const&        children(FakeControl const& c) { return c.children; }
+    static bool               isVisible(FakeControl const& c) { return c.visible; }
+    static void               setVisible(FakeControl& c, bool on) { c.visible = on; }
+};
+
+void testJoinDialogs() {
+    assert(keepJoinResult(MenuScreenId::Disconnect, true));
+    assert(keepJoinResult(MenuScreenId::Servers, true));
+    assert(!keepJoinResult(MenuScreenId::Loading, true));
+    assert(!keepJoinResult(MenuScreenId::Title, true));
+    assert(!keepJoinResult(MenuScreenId::Servers, false));
+    assert(!keepJoinResult(MenuScreenId::Disconnect, false));
+    assert(keepMenuDuringLateTeardown(MenuScreenId::Servers) && keepMenuDuringLateTeardown(MenuScreenId::DirectConnect)
+           && keepMenuDuringLateTeardown(MenuScreenId::Title));
+    assert(!keepMenuDuringLateTeardown(MenuScreenId::None) && !keepMenuDuringLateTeardown(MenuScreenId::Loading)
+           && !keepMenuDuringLateTeardown(MenuScreenId::Pause));
+    assert(likelyJoinCancel(10, 9, 5, false));
+    assert(!likelyJoinCancel(10, 9, 5, true));
+    assert(!likelyJoinCancel(10, 9, 9.5, false));
+    assert(!likelyJoinCancel(10, 2, 1, false));
+    // A screen that asks something is shown while joining; what only surfaces for a moment stays covered.
+    assert(isDialogScreenName("modal_screen") && isDialogScreenName("common.modal_screen") && isDialogScreenName("ip_safety_screen"));
+    assert(isDialogScreenName("realms_error_modal_screen") && isDialogScreenName("modal_screen - server_trust"));
+    for (char const* other : {"", "start_screen", "toast_screen", "store_data_driven_screen", "ui://./hbui/index.html",
+                              "world_convert_modal_progress_screen", "world_loading_progress_screen - joining_multiplayer_external_server"}) {
+        assert(!isDialogScreenName(other));
+    }
+
+    using Control = std::shared_ptr<FakeControl>;
+    auto const make = [](std::string name, std::vector<Control> children = {}) {
+        return std::make_shared<FakeControl>(FakeControl{std::move(name), std::move(children)});
+    };
+    auto const factory = make("popup_dialog_factory");
+    auto const off     = make("already_hidden");
+    off->visible       = false;
+    auto const panel   = make("progress_panel", {make("title"), make("bar")});
+    auto const content = make("content", {panel, off, factory});
+    auto const back    = make("background");
+    auto const root    = make("root", {back, content});
+
+    ProgressPanelHider<FakeControl, FakeAccess> hider;
+    assert(!hider.hasPopup(*root) && !hider.hasNewPart(root));
+    assert(hider.hide(root) && hider.hide(root));
+    // The way to the factory stays open, everything else is gone.
+    assert(root->visible && content->visible && factory->visible && !panel->visible && !back->visible);
+    assert(!hider.hasPopup(*root) && !hider.hasNewPart(root));
+
+    // The dialog as a child of the factory, and next to it.
+    factory->children.push_back(make("anything"));
+    assert(hider.hasPopup(*root));
+    factory->children.front()->children.push_back(make("middle_button"));
+    factory->children.front()->visible = false;
+    assert(!hider.hasPopup(*root));
+    factory->children.clear();
+    content->children.push_back(make("popup_dialog"));
+    assert(hider.hasPopup(*root));
+    content->children.back() = make("unknown", {make("a"), make("b"), make("c")});
+    assert(!hider.hasPopup(*root) && hider.hasNewPart(root));
+
+    // The rest of the screen can stay hidden behind a dialog, wherever Bedrock put it.
+    content->children.back() = make("popup_dialog", {make("middle_button")});
+    assert(hider.hide(root) && content->children.back()->visible && hider.hasPopup(*root) && !panel->visible && !back->visible);
+    content->children.pop_back();
+
+    // Shown again as it was: what Bedrock had hidden itself stays hidden.
+    hider.restore(*root);
+    assert(panel->visible && back->visible && !off->visible);
+
+    // Another screen starts from scratch, and one without a factory is left alone.
+    assert(hider.hide(root));
+    auto const second = make("root", {make("x"), make("popup_dialog_factory")});
+    assert(!hider.hasNewPart(second) && hider.hide(second) && !hider.hasNewPart(second));
+    assert(panel->visible && back->visible && !off->visible);
+    hider.restore(*root);
+    hider.restore(*second);
+    assert(second->children.front()->visible);
+    auto const plain = make("root", {make("x")});
+    assert(!hider.hide(plain) && plain->children[0]->visible);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // Optional, read-only integration fixture: config.json and status.json.
+    if (argc == 3) {
+        auto read = [](char const* path) {
+            std::ifstream file(path, std::ios::binary);
+            assert(file);
+            return std::string(std::istreambuf_iterator<char>(file), {});
+        };
+        auto config = read(argv[1]);
+        auto status = read(argv[2]);
+        auto profiles = javaui::readProfiles(config, status, false);
+        assert(!profiles.pages.empty());
+        auto& packs = profiles.pages.front().packs;
+        auto count = packs.available.size() + packs.selected.size();
+        assert(count >= 2);
+        while (packs.selected.size() < 2) assert(packs.select(0));
+        assert(packs.moveDown(0));
+        auto merged = javaui::mergeProfiles(profiles, config);
+        assert(merged);
+        auto checked = javaui::readProfiles(*merged, status, false);
+        assert(checked.pages.front().packs.activePacks() == packs.activePacks());
+        std::cout << "PPO fixture round trip: " << count << " packs" << std::endl;
+    }
     testConfigDefaultsAndBackwardCompat();
     testThemeAndFormatting();
     testRakNetParsing();
@@ -1604,6 +1917,7 @@ int main() {
     testTitleSettingsIcons();
     testReviewFixes();
     testWorldScanCancellation();
-    std::cout << "All JavaUI unit tests passed (18/18 suites)." << std::endl;
+    testJoinDialogs();
+    std::cout << "All JavaUI unit tests passed (19/19 suites)." << std::endl;
     return 0;
 }

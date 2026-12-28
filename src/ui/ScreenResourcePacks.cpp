@@ -63,7 +63,7 @@ void drawSelectionOutline(IRenderer& r, Rect const& row, bool focused) {
 // Java's fixed "Default" entry: the vanilla resource pack, or the vanilla data pack on the data pack screen.
 std::string packTitle(PackInfo const& p, bool dataPacks) {
     if (p.fixed) return std::string(tr(dataPacks ? "dataPack.vanilla.name" : "resourcePack.vanilla.name"));
-    return packDisplayText(p.name, p.uuid);
+    return packDisplayName(p.name, p.uuid);
 }
 
 std::string packDescription(PackInfo const& p, bool dataPacks) {
@@ -80,7 +80,31 @@ void drawUnknownPackIcon(IRenderer& r, Rect const& icon) {
 
 } // namespace
 
-void MenuRouter::setPackLists(PackSelection lists) {
+void MenuRouter::switchPriorityPage() {
+    if (mPriority.pages.empty()) return;
+    if (mPriorityPage) mPriority.pages[mPriorityPage - 1].packs = std::move(mPacks);
+    else mGlobalDraft = std::move(mPacks);
+    mPriorityPage = (mPriorityPage + 1) % (1 + mPriority.pages.size());
+    mPacks = mPriorityPage ? std::move(mPriority.pages[mPriorityPage - 1].packs) : std::move(mGlobalDraft);
+    mPackSearch.clear();
+    mPackRows.clear();
+    mPackFocusList = mPackFocusIndex = -1;
+    mPackScroll[0] = mPackScroll[1] = 0;
+    mFocusedField = 0;
+}
+
+void MenuRouter::openRememberedPackPage() {
+    if (!mConfig.lastPackPage.starts_with("ppo") || mPriority.pages.empty()) return;
+    std::string const match  = mConfig.lastPackPage.size() > 4 ? mConfig.lastPackPage.substr(4) : std::string{};
+    size_t            target = 1; // PPO's common page, also when that server or world has no page now
+    for (size_t i = 0; i < mPriority.pages.size(); ++i) {
+        if (mPriority.pages[i].match == match) target = i + 1;
+    }
+    if (mPriority.active && mPriority.active < mPriority.pages.size()) target = mPriority.active + 1; // the one in effect here
+    while (mPriorityPage != target) switchPriorityPage();
+}
+
+void MenuRouter::setPackLists(PackSelection lists, PriorityProfiles profiles) {
     if ((mScreen != MenuScreenId::ResourcePacks && mScreen != MenuScreenId::DataPacks) || mPacksLoaded) return;
     if (mScreen == MenuScreenId::DataPacks) {
         // The game thread lists every behavior pack as available; the ones already chosen for the new world move
@@ -94,14 +118,19 @@ void MenuRouter::setPackLists(PackSelection lists) {
         }
         lists.selected.insert(lists.selected.begin(), chosen.begin(), chosen.end());
     }
+    if (mScreen == MenuScreenId::ResourcePacks) mPriority = std::move(profiles);
     mPacks         = std::move(lists);
     mPacksInitial  = mPacks.activePacks();
     mPacksLoaded   = true;
     mPackFocusList = -1;
     mPackFocusIndex = -1;
+    if (mScreen == MenuScreenId::ResourcePacks) openRememberedPackPage();
 }
 
 void MenuRouter::resetPackScreen(MenuScreenId id) {
+    mPriority = {};
+    mPriorityPage = 0;
+    mGlobalDraft = {};
     mPacks          = PackSelection{};
     mPacksInitial.clear();
     mPacksLoaded    = false;
@@ -136,6 +165,12 @@ void MenuRouter::closeResourcePacks() {
     // Java PackSelectionModel#commit hands the list to Options#updateResourcePacks, which reloads only when the
     // selection changed.
     if (mPacksLoaded) {
+        if (mPriorityPage) {
+            mPriority.pages[mPriorityPage - 1].packs = std::move(mPacks);
+            mPacks = std::move(mGlobalDraft);
+            mPriorityPage = 0;
+        }
+        if (mPriority.dirty() && mCallbacks.onSavePriority) mCallbacks.onSavePriority(std::move(mPriority));
         std::vector<PackInfo> const now = mPacks.activePacks();
         if (now != mPacksInitial && mCallbacks.onApplyPacks) mCallbacks.onApplyPacks(now);
     }
@@ -191,7 +226,10 @@ bool MenuRouter::onPackRowClick(float x, float y) {
 void MenuRouter::renderResourcePacks(IRenderer& r, float w, float h, PointerInput ptr, LiveMenuContext const& ctx, double nowSec) {
     float const cx      = std::floor(w * 0.5f);
     bool const  dataPacks = (mScreen == MenuScreenId::DataPacks);
-    bool const  notice  = !dataPacks && ctx.inWorld && !ctx.packLiveReload;
+    bool const live = ctx.packLiveReload && (mPriority.pages.empty() || (ctx.isLocalServer && mPriority.liveReload));
+    bool const otherPage = !dataPacks && ctx.inWorld && mPriorityPage && mPriority.active
+                        && mPriority.active < mPriority.pages.size() && mPriorityPage - 1 != mPriority.active;
+    bool const notice = !dataPacks && ctx.inWorld && (!live || otherPage);
     float const listTop = notice ? kHeaderNoticeH : kHeaderH;
     float const listBot = std::max(listTop + 40.0f, h - kFooterH);
     drawMenuBackdrop(r, mConfig.uiStyle, w, h, ctx.inWorld);
@@ -199,9 +237,27 @@ void MenuRouter::renderResourcePacks(IRenderer& r, float w, float h, PointerInpu
     // Header: title, (the notice, grey like Java's drop hint,) then the search box (200x15), 4px apart.
     r.drawText(Rect::xywh(0.0f, 4.0f, w, 9.0f), tr(dataPacks ? "dataPack.title" : "resourcePack.title"), kWhite, 1.0f, TextAlign::Center, true);
     if (notice) {
-        r.drawText(Rect::xywh(0.0f, 17.0f, w, 9.0f), tr("javaui.pack.applyOnLeave"), Color::fromHex(0xAAAAAA), 1.0f, TextAlign::Center, true);
+        r.drawText(Rect::xywh(0.0f, 17.0f, w, 9.0f), otherPage ? trf("javaui.pack.ownActive", {mPriority.pages[mPriority.active].match})
+                                                            : std::string(tr(mPriorityPage ? "javaui.pack.rejoin" : "javaui.pack.applyOnLeave")), Color::fromHex(0xAAAAAA), 1.0f, TextAlign::Center, true);
     }
-    Rect const searchRect = Rect::xywh(cx - 100.0f, notice ? 30.0f : 17.0f, 200.0f, 15.0f);
+    bool const profiles = !dataPacks && !mPriority.pages.empty();
+    float const searchY = notice ? 30.0f : 17.0f;
+    if (profiles) {
+        std::string label(tr("javaui.pack.global"));
+        if (mPriorityPage) {
+            auto const& name = mPriority.pages[mPriorityPage - 1].match;
+            label = name.empty() ? std::string(tr("javaui.pack.common")) : trf("javaui.pack.own", {name});
+        }
+        float width = std::min(196.f, cx - 8.f);
+        label = clampWithEllipsis(r, label, width - 10);
+        addButton(r, Rect::xywh(cx - width - 3, searchY, width, 15), label, ptr, [this]() {
+            switchPriorityPage();
+            auto const match     = mPriorityPage ? mPriority.pages[mPriorityPage - 1].match : std::string{};
+            mConfig.lastPackPage = !mPriorityPage ? "" : match.empty() ? "ppo" : "ppo:" + match;
+            if (mCallbacks.onConfigChanged) mCallbacks.onConfigChanged();
+        });
+    }
+    Rect const searchRect = Rect::xywh(profiles ? cx + 3 : cx - 100, searchY, profiles ? std::min(196.f, cx - 8.f) : 200.f, 15.f);
     drawJavaEditBox(r, mConfig.uiStyle, searchRect, mPackSearch, tr("gui.packSelection.search"), mFocusedField == 7, nowSec, editFor(7));
     mEdits.push_back(EditHit{searchRect, 7});
 
@@ -296,6 +352,8 @@ void MenuRouter::renderResourcePacks(IRenderer& r, float w, float h, PointerInpu
     addButton(r, Rect::xywh(cx - 154.0f, footY, 150.0f, 20.0f), tr("pack.openFolder"), ptr, [this, dataPacks]() {
         if (dataPacks) {
             if (mCallbacks.onOpenDataPackFolder) mCallbacks.onOpenDataPackFolder();
+        } else if (mPriorityPage && mCallbacks.onPriorityFolder) {
+            mCallbacks.onPriorityFolder();
         } else if (mCallbacks.onOpenPackFolder) {
             mCallbacks.onOpenPackFolder();
         }

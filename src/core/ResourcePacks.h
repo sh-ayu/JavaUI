@@ -78,5 +78,7 @@ bool packMatchesSearch(PackInfo const& pack, std::string_view query);
 // Bedrock manifests often name a pack "pack.name" / "pack.description" (translated from the pack's own texts/*.lang).
 // Returns `text`, or `fallback` when `text` is such an untranslated key or empty.
 std::string packDisplayText(std::string_view text, std::string_view fallback);
+// The same on one line: a name may contain line breaks.
+std::string packDisplayName(std::string_view text, std::string_view fallback);
 
 } // namespace javaui

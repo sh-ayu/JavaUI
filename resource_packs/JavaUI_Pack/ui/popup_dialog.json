@@ -1,0 +1,350 @@
+{
+  "namespace": "popup_dialog",
+  "javaui_action@common.button": {
+    "$button_tts_name": "$caption",
+    "size": [
+      "100%",
+      20
+    ],
+    "controls": [
+      {
+        "default@online_safety.javaui_face": {
+          "$rim": [
+            0,
+            0,
+            0
+          ],
+          "$face": [
+            0.44,
+            0.44,
+            0.44
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "hover@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.49,
+            0.49,
+            0.49
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "pressed@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.32,
+            0.32,
+            0.32
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "caption": {
+          "type": "label",
+          "text": "$caption",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "text_alignment": "center",
+          "size": [
+            "100%",
+            "default"
+          ],
+          "layer": 6,
+          "bindings": [
+            {
+              "binding_name": "$caption"
+            }
+          ],
+          "font_scale_factor": "$javaui_caption_scale",
+          "font_type": "javaui"
+        }
+      }
+    ],
+    "$javaui_caption_scale|default": 1.0
+  },
+  "javaui_static@common.button": {
+    "$button_tts_name": "$caption",
+    "size": [
+      "100%",
+      20
+    ],
+    "controls": [
+      {
+        "default@online_safety.javaui_face": {
+          "$rim": [
+            0,
+            0,
+            0
+          ],
+          "$face": [
+            0.44,
+            0.44,
+            0.44
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "hover@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.49,
+            0.49,
+            0.49
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "pressed@online_safety.javaui_face": {
+          "$rim": [
+            1,
+            1,
+            1
+          ],
+          "$face": [
+            0.32,
+            0.32,
+            0.32
+          ],
+          "size": [
+            "100%",
+            "100%"
+          ],
+          "keep_ratio": false
+        }
+      },
+      {
+        "caption": {
+          "type": "label",
+          "text": "$caption",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "text_alignment": "center",
+          "size": [
+            "100%",
+            "default"
+          ],
+          "layer": 6,
+          "font_type": "javaui"
+        }
+      }
+    ]
+  },
+  "javaui_body": {
+    "type": "panel",
+    "size": [
+      "100% - 6px",
+      "100%c"
+    ],
+    "controls": [
+      {
+        "body": {
+          "type": "label",
+          "text": "#text",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "text_alignment": "center",
+          "size": [
+            "100%",
+            "default"
+          ],
+          "layer": 6,
+          "bindings": [
+            {
+              "binding_type": "view",
+              "source_control_name": "$visibility_source_control_name",
+              "source_property_name": "#modal_label_text",
+              "target_property_name": "#text"
+            }
+          ],
+          "font_type": "javaui"
+        }
+      }
+    ]
+  },
+  "javaui_choices": {
+    "type": "panel",
+    "layer": 3,
+    "controls": [
+      {
+        "dim@online_safety.javaui_flat": {
+          "size": [
+            "600%",
+            "600%"
+          ],
+          "color": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.55,
+          "layer": -1
+        }
+      },
+      {
+        "title@popup_dialog.modal_title_text": {
+          "$title_text_anchor": "top_middle",
+          "$title_text_offset": [
+            0,
+            4
+          ],
+          "$title_text_alignment": "center",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "shadow": true,
+          "font_type": "javaui"
+        }
+      },
+      {
+        "message@popup_dialog.modal_label_panel": {
+          "$scrolling_content": "popup_dialog.javaui_body",
+          "offset": [
+            0,
+            29
+          ],
+          "size": [
+            "100%",
+            "100% - 65px"
+          ]
+        }
+      },
+      {
+        "left@popup_dialog.javaui_action": {
+          "$caption": "#modal_left_button_text",
+          "$pressed_button_name": "$popup_dialog_left_button_name",
+          "anchor_from": "bottom_left",
+          "anchor_to": "bottom_left",
+          "size": [
+            "50% - 4px",
+            20
+          ]
+        }
+      },
+      {
+        "right@popup_dialog.javaui_action": {
+          "$caption": "#modal_rightcancel_button_text",
+          "$pressed_button_name": "$popup_dialog_rightcancel_button_name",
+          "anchor_from": "bottom_right",
+          "anchor_to": "bottom_right",
+          "size": [
+            "50% - 4px",
+            20
+          ],
+          "default_focus_precedence": 1
+        }
+      }
+    ]
+  },
+  "modal_dialog_with_buttons": {
+    "$javaui_choices|default": false,
+    "$javaui_width|default": "$modal_screen_size",
+    "variables": [
+      {
+        "requires": "$two_buttons_visible",
+        "$javaui_choices": true,
+        "$javaui_width": [
+          "94%",
+          112
+        ],
+        "$javaui_limit": [
+          308,
+          112
+        ]
+      }
+    ],
+    "size": "$javaui_width",
+    "controls": [
+      {
+        "background_with_buttons@common.common_panel": {
+          "ignored": "$javaui_choices",
+          "$dialog_background": "$dialog_background_override",
+          "$fill_alpha": 1
+        }
+      },
+      {
+        "title@popup_dialog.modal_title_text": {
+          "ignored": "$javaui_choices"
+        }
+      },
+      {
+        "text@popup_dialog.modal_label_panel": {
+          "ignored": "$javaui_choices",
+          "anchor_from": "top_middle",
+          "anchor_to": "top_middle",
+          "offset": [
+            0,
+            23
+          ],
+          "size": "$modal_panel_label_size"
+        }
+      },
+      {
+        "button_panel@$button_panel": {
+          "ignored": "$javaui_choices"
+        }
+      },
+      {
+        "choices@popup_dialog.javaui_choices": {
+          "ignored": "(not $javaui_choices)"
+        }
+      }
+    ],
+    "$two_buttons_visible|default": false,
+    "$javaui_limit|default": "$modal_screen_size",
+    "max_size": "$javaui_limit"
+  }
+}

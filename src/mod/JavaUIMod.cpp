@@ -1,4 +1,5 @@
 #include "mod/JavaUIMod.h"
+#include "core/JoinDialogs.h"
 #include "core/Lang.h"
 
 #include "mod/ContainerBridge.h"
@@ -6,6 +7,7 @@
 #include "mod/OptionsBridge.h"
 #include "mod/GameRuleBridge.h"
 #include "mod/PackBridge.h"
+#include "mod/PriorityHost.h"
 #include "mod/PackPinner.h"
 #include "ui/HudRenderer.h"
 #include "ui/TabListRenderer.h"
@@ -49,6 +51,8 @@
 #include <mc/client/game/StartIntent.h>
 #include <mc/client/gui/GuiData.h>
 #include <mc/client/gui/SceneType.h>
+#include <mc/client/gui/FontHandle.h>
+#include <mc/client/gui/FontRepository.h>
 #include <mc/client/gui/ScreenSizeData.h>
 #include <mc/client/gui/VisibilityFlag.h>
 #include <mc/client/gui/controls/UIControl.h>
@@ -389,6 +393,11 @@ constexpr double kServerJoinLaunchGraceSec = 90.0;
 // How long start_screen may be visible after the last joining-screen frame before the join counts as
 // abandoned (e.g. the user cancelled the join). Covers the brief start_screen during a resource pack hand-off.
 constexpr double kMidJoinStartScreenHoldSec = 10.0;
+// The same after Bedrock asked something during the join ("do you trust this server?"): "no" ends on start_screen.
+constexpr double kAfterDialogStartScreenHoldSec = 5.0;
+// Java's connecting screen covers Bedrock's for this long at most. Whatever a server waits for must become visible
+// in the end, even when it was not recognised as a dialog.
+constexpr double kJoinCoveredMaxSec = 15.0;
 
 // Two crashes at the same game address (exe+0xC27828E, 2026-12-07 22:21 and 22:39) followed builds that also
 // skip OreUI drawing during death / world start / just after the title, and call LocalPlayer::respawn() directly.
@@ -635,6 +644,28 @@ void setRootHidden(ScreenView& view, bool hide) noexcept {
     }
 }
 
+struct ControlAccess {
+    static std::string const& name(UIControl const& c) { return raw(c.mName); }
+    static std::vector<std::shared_ptr<UIControl>> const& children(UIControl const& c) {
+        return raw(c.mChildren);
+    }
+    static bool isVisible(UIControl const& c) { return c.mVisible == ::ui::VisibilityFlag::All; }
+    static void setVisible(UIControl& c, bool on) {
+        c.mVisible = on ? ::ui::VisibilityFlag::All : ::ui::VisibilityFlag::None;
+    }
+};
+ProgressPanelHider<UIControl, ControlAccess> progressHider; // render thread only
+
+std::shared_ptr<UIControl> viewRoot(ScreenView& view) noexcept {
+    try {
+        auto const& tree = raw(view.mVisualTree);
+        if (!tree) return {};
+        return raw(tree->mRootControl);
+    } catch (...) {
+        return {};
+    }
+}
+
 char const* screenIdName(ui::MenuScreenId id) noexcept {
     switch (id) {
     case ui::MenuScreenId::Title: return "Title";
@@ -707,6 +738,33 @@ LL_TYPE_INSTANCE_HOOK(
     ModHookGuard guard;
     JavaUIMod::instance().onHudControllerOpen(this);
     return origin();
+}
+
+// "font_type": "javaui" in our UI pack: the fonts NativeRenderer draws the menus with. Bedrock has no name for its
+// unicode font, and its default one falls back to the smooth font for Japanese and Chinese.
+LL_TYPE_INSTANCE_HOOK(
+    JavaUIFontTypeHook,
+    ll::memory::HookPriority::Normal,
+    FontRepository,
+    &FontRepository::getFontFromFontType,
+    ::FontHandle,
+    ::std::string const& fontType
+) {
+    ModHookGuard guard;
+    if (fontType != "javaui") return origin(fontType);
+    static std::string const kDefault = "default";
+    ::FontHandle handle = origin(kDefault);
+    try {
+        auto const& unicode = raw(this->mUnicodeFontHandle);
+        if (uiLang() != UiLang::En && raw(unicode.mDefaultFont)) {
+            raw(handle.mFontRepository) = raw(unicode.mFontRepository);
+            raw(handle.mDefaultFont)    = raw(unicode.mDefaultFont);
+            raw(handle.mFontId)         = raw(unicode.mFontId);
+            raw(handle.mIsDummyHandle)  = raw(unicode.mIsDummyHandle);
+        }
+    } catch (...) {
+    }
+    return handle;
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -1073,6 +1131,76 @@ void JavaUIMod::noteExitViewLocked(
     }
 }
 
+bool JavaUIMod::keepingJoinResultLocked() const noexcept {
+    return mRouter && !mServerJoinAttempt && !mPendingReconnect && !mTemporaryVanillaReturn
+        && !mRouter->isVanillaBypass() && mConfig.menu.replaceDisconnect && mConfig.menu.replaceLoadingScreen
+        && (ui::keepJoinResult(mRouter->currentScreen(), mJoinCleanupPending.load(std::memory_order_acquire))
+            || (steadyNowSec() < mLateTeardownUntilSec.load(std::memory_order_acquire)
+                && ui::keepMenuDuringLateTeardown(mRouter->currentScreen()))
+            || (mDeferredStart && mRouter->currentScreen() == ui::MenuScreenId::Loading));
+}
+
+bool JavaUIMod::joinTeardownBusy(ClientInstance& client, double nowSec) noexcept {
+    try {
+        if (client.isPlaying() || client.hasLevel()) return false;
+        if (nowSec < mLateWaitUntilSec.load(std::memory_order_acquire) || nowSec < mLateTeardownUntilSec.load(std::memory_order_acquire)
+            || mJoinCleanupPending.load(std::memory_order_acquire)) return true;
+        std::lock_guard lock(mMutex);
+        return nowSec < mCancelJoinUntilSec;
+    } catch (...) {
+        return false;
+    }
+}
+
+void JavaUIMod::tickDeferredStart(ClientInstance& client, double nowSec) noexcept {
+    {
+        std::lock_guard lock(mMutex);
+        if (!mDeferredStart) return;
+        if (mRouter) mRouter->beginLaunchTransition(nowSec, 3.0); // the Java loading screen stays up while it waits
+    }
+    bool const overdue = nowSec - mDeferredStartSinceSec > 12.0;
+    if (!overdue && (joinTeardownBusy(client, nowSec) || !isStartScreenName(resolveEffectiveScreenState(client).effectiveScreen))) return;
+    std::optional<PendingAction> act;
+    {
+        std::lock_guard lock(mMutex);
+        act.swap(mDeferredStart);
+        mCancelJoinUntilSec = 0.0;
+    }
+    mJoinCleanupPending.store(false, std::memory_order_release);
+    mLateWaitUntilSec.store(0.0, std::memory_order_release);
+    mLateTeardownUntilSec.store(0.0, std::memory_order_release);
+    if (mMod) mMod->getLogger().info("JavaUI: starting what was chosen during the join teardown ({:.1f}s)", nowSec - mDeferredStartSinceSec);
+    if (act) enqueueAction(std::move(*act));
+}
+
+void JavaUIMod::failJoinWithoutEventLocked(double nowSec) noexcept {
+    if (mMod) mMod->getLogger().info("JavaUI: server join ended without an answer from the server");
+    try {
+        mDisconnectText      = buildDisconnectText(DisconnectStage::Connecting, std::nullopt, "");
+        mDisconnectText.body = std::string(tr("multiplayer.status.cannot_connect"));
+        mPendingDisconnect   = mDisconnectText;
+    } catch (...) {
+    }
+    mJoinCleanupPending.store(true, std::memory_order_release);
+    mLastServerJoinFailed.store(true, std::memory_order_release);
+    mLateJoinErrorUntilSec.store(nowSec + 30.0, std::memory_order_release);
+    clearServerJoinAttemptLocked();
+    mPendingReconnect.reset();
+    mSessionReachedWorld            = false;
+    mExitTransitionUntilSec         = 0.0;
+    mReturnToTitleAfterExitUntilSec = nowSec + 10.0;
+    mExitLastPopSec                 = 0.0;
+    mExitPopRetries                 = 0;
+    mObservedPostExitPlayView       = false;
+    resetLoadingStateLocked(ui::LoadingContextKind::Server, nowSec);
+    if (mRouter) {
+        mRouter->clearLaunchTransition();
+        mRouter->resetReturnToTitle();
+        mRouter->openScreen(ui::MenuScreenId::Disconnect);
+    }
+    mOverlayOpen.store(false, std::memory_order_release);
+}
+
 // What covers Bedrock's post-exit Play screen: Java's DisconnectedScreen when a failed join / kick is pending,
 // otherwise the "Saving world" screen.
 void JavaUIMod::openPostExitCoverLocked(ui::LiveMenuContext& ctx, double nowSec) noexcept {
@@ -1083,8 +1211,15 @@ void JavaUIMod::openPostExitCoverLocked(ui::LiveMenuContext& ctx, double nowSec)
         if (mRouter->currentScreen() != ui::MenuScreenId::Disconnect) mRouter->openScreen(ui::MenuScreenId::Disconnect);
         return;
     }
+    if (keepingJoinResultLocked()) {
+        ctx.disconnectTitle = mDisconnectText.title;
+        ctx.disconnectBody = mDisconnectText.body;
+        ctx.loadingKind      = mLoadingKind; // Loading: a start that waits
+        ctx.loadingPreparing = mLoadingKind == ui::LoadingContextKind::World;
+        return;
+    }
     if (nowSec < mCancelJoinUntilSec) {
-        if (mRouter->currentScreen() != ui::MenuScreenId::Servers) mRouter->openScreen(ui::MenuScreenId::Servers);
+        if (!ui::keepMenuDuringLateTeardown(mRouter->currentScreen())) mRouter->openScreen(ui::MenuScreenId::Servers);
         return;
     }
     ctx.loadingKind = ui::LoadingContextKind::Saving;
@@ -1147,6 +1282,14 @@ bool JavaUIMod::shouldBlockRoutePush(std::string_view route) noexcept {
         // Both pushes precede ClientExitLevelEvent. Keep the save screen on the native stack.
         if (mRouteBlockingReady.load(std::memory_order_acquire)) {
             auto const path = route.substr(0, route.find('?'));
+            if (path == "/disconnected") mDisconnectRouteSec.store(steadyNowSec(), std::memory_order_release);
+            // First: a menu kept open for an ended join owns the routes, too. A new join closes this window.
+            if (path == "/disconnected" && !mLastInGame.load(std::memory_order_relaxed)
+                && steadyNowSec() < mLateJoinErrorUntilSec.load(std::memory_order_acquire)) {
+                mLateTeardownUntilSec.store(steadyNowSec() + 3.0, std::memory_order_release);
+                if (mMod) mMod->getLogger().info("JavaUI: ignored Bedrock's late error of an ended join");
+                return true;
+            }
             if (mOwnServerRoutes.load(std::memory_order_acquire) && (path == "/disconnected" || path == "/play/all")) {
                 traceLine(path == "/disconnected" ? "route blocked: server disconnect" : "route blocked: server Play");
                 return true;
@@ -1185,6 +1328,11 @@ void JavaUIMod::onRouteChanged(std::string path) noexcept {
     double const was = mProgressRouteSinceSec.load(std::memory_order_acquire);
     if (prog && was == 0.0) mProgressRouteSinceSec.store(steadyNowSec(), std::memory_order_release);
     else if (!prog && was != 0.0) mProgressRouteSinceSec.store(0.0, std::memory_order_release);
+    bool const settings = path.starts_with("/settings") || path.starts_with("/oreui-settings");
+    int        opened   = 1;
+    int        current  = 2;
+    if (settings) mSettingsHandoff.compare_exchange_strong(opened, 2, std::memory_order_acq_rel);
+    else mSettingsHandoff.compare_exchange_strong(current, 3, std::memory_order_acq_rel);
 }
 
 bool JavaUIMod::isProgressRouteCurrent() const noexcept {
@@ -1373,6 +1521,9 @@ void JavaUIMod::resetLoadingStateLocked(ui::LoadingContextKind kind, double nowS
     mLoadingMaxProgress     = -1.0f;
     mLoadingDisplayProgress = (kind == ui::LoadingContextKind::World) ? 0.0f : -1.0f;
     mLoadingSawProgress     = false;
+    mBedrockProgress        = false;
+    mJoinPopupOpen          = false;
+    mJoinCoveredSinceSec    = -1.0;
     mLoadingTitle.clear();
     mLoadingMessage.clear();
 }
@@ -1606,7 +1757,17 @@ void JavaUIMod::syncRouterState(
         {
             // Router and join-attempt state are shared with the render/input callbacks: always under mMutex.
             std::lock_guard lock(mMutex);
-            bool const onJoinScreen = isServerJoinScreenName(es.effectiveScreen);
+            // Manual F9 hands the whole navigation stack to Bedrock. A temporary
+            // settings handoff still needs the normal return-to-Java detection below.
+            if (mRouter && mRouter->isVanillaBypass() && !mTemporaryVanillaReturn) {
+                mOverlayOpen.store(false, std::memory_order_release);
+                mOwnServerRoutes.store(false, std::memory_order_release);
+                logScreenTransitionIfChangedLocked(ui::MenuScreenId::None, es.effectiveScreen);
+                return;
+            }
+            bool const onJoinScreen = isServerJoinScreenName(es.effectiveScreen)
+                || (mServerJoinAttempt && isProgressScreenName(es.effectiveScreen)
+                    && es.effectiveScreen.find("saving") == std::string::npos);
             if (onJoinScreen) {
                 mLastJoinScreenSeenSec = nowSec;
                 mSessionReachedWorld   = false;
@@ -1618,8 +1779,24 @@ void JavaUIMod::syncRouterState(
                 // start_screen from a stalled pack download cannot hijack the join.
                 mRouter->beginLaunchTransition(nowSec, kServerJoinLaunchGraceSec);
             }
-            if (onJoinScreen && mServerJoinAttempt.has_value()) {
+            if (mServerJoinAttempt && isDialogScreenName(es.effectiveScreen)) {
+                if (nowSec - mServerJoinAttempt->lastDialogSec > 1.0 && mMod) {
+                    mMod->getLogger().info("JavaUI: Bedrock asks something while joining ('{}')", es.effectiveScreen);
+                }
+                // The join waits for the player, who may take any time to answer.
+                mLoadingPanelHidden.store(false, std::memory_order_release);
+                mServerJoinAttempt->lastDialogSec = nowSec;
+                mServerJoinAttempt->startedAtSec  = nowSec;
+                if (mRouter) mRouter->beginLaunchTransition(nowSec, kServerJoinLaunchGraceSec);
+            } else if (onJoinScreen && mServerJoinAttempt.has_value()) {
                 mServerJoinAttempt->lastJoinScreenSec = nowSec;
+                // Bedrock's own screen is up, with its Cancel button: the packs may download for as long as they need.
+                if (mBedrockProgress) mServerJoinAttempt->startedAtSec = nowSec;
+            } else if (!inWorld && mServerJoinAttempt.has_value() && mRouter && mConfig.menu.replaceDisconnect
+                       && isProgressScreenName(es.effectiveScreen) && nowSec - mLastJoinScreenSeenSec < 5.0) {
+                // Only the "saving" screen gets here (see onJoinScreen): Bedrock is tearing the join down, and an
+                // exit event would have cleared the attempt already.
+                failJoinWithoutEventLocked(nowSec);
             } else if (!inWorld && mServerJoinAttempt.has_value()) {
                 // A join that never reached the world must not pin Bedrock's "Saving world" screen.
                 // start_screen is tolerated for a short hold after the last join-screen frame (pack download
@@ -1627,7 +1804,9 @@ void JavaUIMod::syncRouterState(
                 double const lastSign = std::max(mServerJoinAttempt->startedAtSec, mServerJoinAttempt->lastJoinScreenSec);
                 bool const   onStart  = isStartScreenName(es.effectiveScreen);
                 bool const   expired  = (nowSec - mServerJoinAttempt->startedAtSec) > kServerJoinLaunchGraceSec;
-                bool const   startHoldLapsed = onStart && (nowSec - lastSign) > kMidJoinStartScreenHoldSec;
+                bool const   asked           = mServerJoinAttempt->lastDialogSec > mServerJoinAttempt->lastJoinScreenSec;
+                bool const   startHoldLapsed = onStart
+                                          && (nowSec - lastSign) > (asked ? kAfterDialogStartScreenHoldSec : kMidJoinStartScreenHoldSec);
                 bool const   guardLapsed     = !onStart && mRouter && !mRouter->isLaunchTransitionActive(nowSec);
                 if (expired || startHoldLapsed || guardLapsed) {
                     abandonJoin = true;
@@ -1654,14 +1833,13 @@ void JavaUIMod::syncRouterState(
         // LeviLamina tracks the in-process ServerInstance; it only has a level while this client hosts the world.
         outCtx.isLocalServer = ll::service::getLevel().has_value();
 
-        bool needsSettingsRead = false;
         bool shouldClearInput  = false;
         {
             std::lock_guard lock(mMutex);
             if (inWorld) mSessionRemote = outCtx.isMultiplayer && !outCtx.isLocalServer;
             bool const owned = mRouter && isMenuTakeoverActiveLocked() && !mRouter->isVanillaBypass()
                             && !mTemporaryVanillaReturn;
-            bool const serverFlow = mServerJoinAttempt || mPendingDisconnect || nowSec < mCancelJoinUntilSec
+            bool const serverFlow = mServerJoinAttempt || mPendingDisconnect || keepingJoinResultLocked() || nowSec < mCancelJoinUntilSec
                                  || (inWorld && mSessionRemote && mSessionReachedWorld);
             mOwnServerRoutes.store(owned && mConfig.menu.replaceDisconnect && serverFlow, std::memory_order_release);
             if (!owned) mServerMenuVisible.store(false, std::memory_order_release);
@@ -1794,7 +1972,8 @@ void JavaUIMod::syncRouterState(
             outCtx.loadingTitle      = mLoadingTitle;
             outCtx.loadingMessage    = mLoadingMessage;
             if (mLoadingKind == ui::LoadingContextKind::World && mRouter && mRouter->currentScreen() == ui::MenuScreenId::Loading
-                && !mLoadingSawProgress && !isProgressScreenName(es.effectiveScreen)) {
+                && (mDeferredStart || (!mLoadingSawProgress && !isProgressScreenName(es.effectiveScreen)))) {
+                // (While a start waits, the progress screen is the one of the ended join.)
                 // Java WorldOpenFlows shows "Preparing Resources..." before LevelLoadingScreen. Bedrock's
                 // counterpart is the ~2s before its world-loading screen appears (route trace 2026-12-10).
                 outCtx.loadingPreparing = true;
@@ -1835,6 +2014,28 @@ void JavaUIMod::syncRouterState(
                 if (mRouter->restoreScreenAfterBypass()) mOverlayOpen.store(true, std::memory_order_release);
             }
 
+            // The same in a world, where the settings close to the pause screen or the HUD and never to the title.
+            if (mRouter->isVanillaBypass() && mTemporaryVanillaReturn && inWorld
+                && mSettingsHandoff.load(std::memory_order_acquire) == 3
+                && (es.effectiveScreen == "pause_screen" || es.effectiveScreen == "hud_screen"
+                    || es.effectiveScreen == "in_game_play_screen")) {
+                mSettingsHandoff.store(0, std::memory_order_release);
+                mTemporaryVanillaReturn     = false;
+                mSawNonStartSinceTempBypass = false;
+                mRouter->setVanillaBypass(false);
+                bool const restored = es.effectiveScreen != "in_game_play_screen" && mRouter->restoreScreenAfterBypass();
+                if (restored) {
+                    mOverlayOpen.store(true, std::memory_order_release);
+                    if (es.effectiveScreen == "hud_screen") enqueueAction(PendingAction{PendingActionKind::PauseGame});
+                    enqueueAction(PendingAction{PendingActionKind::ReadSettings});
+                }
+                if (mMod) {
+                    mMod->getLogger().info(
+                        "JavaUI: back from Bedrock settings (effective='{}', restored={})", es.effectiveScreen, restored
+                    );
+                }
+            }
+
             if (mRouter->isVanillaBypass()) {
                 mOverlayOpen.store(false, std::memory_order_release);
                 return;
@@ -1868,6 +2069,7 @@ void JavaUIMod::syncRouterState(
             // creating a world, 2026-12-07 23:24:24).
             if (!exiting && !inWorld && !es.effectiveScreen.empty() && !isProgressScreenName(es.effectiveScreen)
                 && !isStartScreenName(es.effectiveScreen) && es.effectiveScreen != "hud_screen"
+                && !isDialogScreenName(es.effectiveScreen) // a question: the join waits for the answer
                 && (mRouter->isLaunchTransitionActive(nowSec) || mLocalLaunchPending.load(std::memory_order_acquire))) {
                 if (mRouter->currentScreen() != ui::MenuScreenId::Loading) {
                     mRouter->openScreen(ui::MenuScreenId::Loading);
@@ -1879,9 +2081,27 @@ void JavaUIMod::syncRouterState(
 
             // Between the joining and saving scenes only toast_screen survives for a few frames.
             // An empty scene here is not a new modal. Keep input disabled until the title returns.
-            if (exiting && mPendingDisconnect && mConfig.menu.replaceDisconnect && es.effectiveScreen.empty()) {
+            if (exiting && (mPendingDisconnect || nowSec < mCancelJoinUntilSec) && mConfig.menu.replaceDisconnect
+                && es.effectiveScreen.empty()) {
                 openPostExitCoverLocked(outCtx, nowSec);
-                mOverlayOpen.store(false, std::memory_order_release);
+                mOverlayOpen.store(!mPendingDisconnect && ui::keepMenuDuringLateTeardown(mRouter->currentScreen()), std::memory_order_release);
+                logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
+                return;
+            }
+
+            // Bedrock is putting its pause screen up over the HUD (it does so itself when the window loses the focus):
+            // an open JavaUI menu stays as it is, and the pause screen below takes it over.
+            if (es.effectiveScreen == "in_game_play_screen" && inWorld && !es.isDeath && es.hasPauseScene && mRouter->isOpen()
+                && mRouter->currentScreen() != ui::MenuScreenId::Loading) {
+                logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
+                return;
+            }
+
+            // The same between the joining and saving scenes of a join that ends without an exit event, or late.
+            if (!inWorld && es.effectiveScreen.empty()
+                && (((mServerJoinAttempt || mDeferredStart) && mRouter->currentScreen() == ui::MenuScreenId::Loading)
+                    || (nowSec < mLateTeardownUntilSec.load(std::memory_order_acquire) && keepingJoinResultLocked()))) {
+                mOverlayOpen.store(ui::keepMenuDuringLateTeardown(mRouter->currentScreen()), std::memory_order_release);
                 logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
                 return;
             }
@@ -1904,11 +2124,20 @@ void JavaUIMod::syncRouterState(
                 return;
             }
 
-            // A join cancelled on the connecting screen: Java is back on the server list right away; keep it there
-            // (without input, like the Disconnected case below) while Bedrock tears the join down.
+            // Preserve the current result even after the first title consumed mPendingDisconnect.
+            if (keepingJoinResultLocked() && isProgressScreenName(es.effectiveScreen)) {
+                // Once this teardown is over, too, the game must accept another start (finishFailedJoin).
+                if (nowSec < mLateTeardownUntilSec.load(std::memory_order_acquire)) mJoinCleanupPending.store(true, std::memory_order_release);
+                mOverlayOpen.store(!mPendingDisconnect && ui::keepMenuDuringLateTeardown(mRouter->currentScreen()), std::memory_order_release);
+                logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
+                return;
+            }
+
+            // A join cancelled on the connecting screen: Java is back on the server list right away, and its menus
+            // work while Bedrock tears the join down. A world or server chosen now waits (mDeferredStart).
             if (nowSec < mCancelJoinUntilSec && isProgressScreenName(es.effectiveScreen)) {
-                if (mRouter->currentScreen() != ui::MenuScreenId::Servers) mRouter->openScreen(ui::MenuScreenId::Servers);
-                mOverlayOpen.store(false, std::memory_order_release);
+                if (!ui::keepMenuDuringLateTeardown(mRouter->currentScreen())) mRouter->openScreen(ui::MenuScreenId::Servers);
+                mOverlayOpen.store(true, std::memory_order_release);
                 logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
                 return;
             }
@@ -1921,6 +2150,15 @@ void JavaUIMod::syncRouterState(
                 }
                 mOverlayOpen.store(false, std::memory_order_release);
                 logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
+                return;
+            }
+
+            // Bedrock's progress screen has the floor (see mBedrockProgress).
+            if (mBedrockProgress && isProgressScreenName(es.effectiveScreen)
+                && es.effectiveScreen.find("saving") == std::string::npos) {
+                if (mRouter->isOpen()) mRouter->closeOverlay();
+                mOverlayOpen.store(false, std::memory_order_release);
+                logScreenTransitionIfChangedLocked(ui::MenuScreenId::None, es.effectiveScreen);
                 return;
             }
 
@@ -1940,7 +2178,7 @@ void JavaUIMod::syncRouterState(
                 }
                 if (mRouter->currentScreen() != ui::MenuScreenId::Loading) {
                     auto const kind = isSaving ? ui::LoadingContextKind::Saving
-                                    : ((outCtx.isMultiplayer && !outCtx.isLocalServer) ? ui::LoadingContextKind::Server : ui::LoadingContextKind::World);
+                                    : ((isServerJoin || (outCtx.isMultiplayer && !outCtx.isLocalServer)) ? ui::LoadingContextKind::Server : ui::LoadingContextKind::World);
                     resetLoadingStateLocked(kind, nowSec);
                     mRouter->openScreen(ui::MenuScreenId::Loading);
                 } else if (isSaving && mLoadingKind != ui::LoadingContextKind::Saving) {
@@ -1978,7 +2216,14 @@ void JavaUIMod::syncRouterState(
                     armLaunchTransitionForMidJoinLocked(nowSec);
                     mRouter->setResumePending(false);
                     if (mRouter->currentScreen() != ui::MenuScreenId::Loading) {
+                        // A transient title is still part of the same download.
+                        auto const native = mBedrockProgress;
+                        auto const popup = mJoinPopupOpen;
+                        auto const since = mJoinCoveredSinceSec;
                         resetLoadingStateLocked(ui::LoadingContextKind::Server, nowSec);
+                        mBedrockProgress = native;
+                        mJoinPopupOpen = popup;
+                        mJoinCoveredSinceSec = since;
                         mRouter->openScreen(ui::MenuScreenId::Loading);
                     }
                     mOverlayOpen.store(false, std::memory_order_release);
@@ -1997,12 +2242,21 @@ void JavaUIMod::syncRouterState(
                 mExitPopRetries                 = 0;
                 mObservedPostExitPlayView       = false;
                 mRouter->setResumePending(false);
+                if (mDeferredStart) {
+                    // A world or server waits for the end of this teardown (tickDeferredStart): stay on its loading screen.
+                    mCancelJoinUntilSec    = 0.0;
+                    mLastJoinScreenSeenSec = -1.0e9;
+                    if (mRouter->currentScreen() != ui::MenuScreenId::Loading) mRouter->openScreen(ui::MenuScreenId::Loading);
+                    mOverlayOpen.store(false, std::memory_order_release);
+                    logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
+                    return;
+                }
                 if (nowSec < mCancelJoinUntilSec) {
                     // Consume the return once, so navigating away is possible immediately.
                     mCancelJoinUntilSec = 0.0;
                     mLastJoinScreenSeenSec = -1.0e9;
                     mRouter->clearLaunchTransition();
-                    if (mRouter->currentScreen() != ui::MenuScreenId::Servers) mRouter->openScreen(ui::MenuScreenId::Servers);
+                    if (!ui::keepMenuDuringLateTeardown(mRouter->currentScreen())) mRouter->openScreen(ui::MenuScreenId::Servers);
                     mOverlayOpen.store(true, std::memory_order_release);
                     logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
                     return;
@@ -2028,7 +2282,7 @@ void JavaUIMod::syncRouterState(
                         || mRouter->currentScreen() == ui::MenuScreenId::Loading) {
                         resetLoadingStateLocked(ui::LoadingContextKind::World, nowSec);
                         mRouter->openScreen(ui::MenuScreenId::Title);
-                        needsSettingsRead = true;
+                        enqueueAction(PendingAction{PendingActionKind::ReadSettings});
                     }
                     mOverlayOpen.store(mRouter->isOpen(), std::memory_order_release);
                 }
@@ -2046,7 +2300,7 @@ void JavaUIMod::syncRouterState(
                 if (!mRouter->isOpen() || mRouter->currentScreen() == ui::MenuScreenId::Title
                     || mRouter->currentScreen() == ui::MenuScreenId::Loading) {
                     mRouter->openScreen(ui::MenuScreenId::Pause);
-                    needsSettingsRead = true;
+                    enqueueAction(PendingAction{PendingActionKind::ReadSettings});
                 }
                 mOverlayOpen.store(mRouter->isOpen(), std::memory_order_release);
                 logScreenTransitionIfChangedLocked(mRouter->currentScreen(), es.effectiveScreen);
@@ -2071,17 +2325,36 @@ void JavaUIMod::syncRouterState(
             }
         }
 
-        // Read Bedrock options strictly OUTSIDE mMutex to avoid lock contention / deadlocks.
-        if (needsSettingsRead) {
-            auto settings = buildDefaultSettingsList();
-            OptionsBridge::readFromClient(client, settings);
-            std::lock_guard lock(mMutex);
-            if (mRouter) mRouter->setSettings(std::move(settings));
-        }
         if (shouldClearInput) {
             clearInputSuspend(client);
         }
     } catch (...) {
+    }
+}
+
+float JavaUIMod::drawScale(ClientInstance& client, int percent, float width, float height) noexcept {
+    float clientW = 0.0f, clientH = 0.0f;
+    try {
+        auto gui = client.getGuiData();
+        if (auto* g = gui.get().get(); g && g->mScreenSizeDataValid) {
+            auto const& csz = raw(raw(g->mScreenSizeData).clientScreenSize);
+            if (std::isfinite(csz.x) && std::isfinite(csz.y) && csz.x >= 64.0f && csz.y >= 64.0f) {
+                clientW = csz.x;
+                clientH = csz.y;
+                mLastClientW.store(clientW, std::memory_order_relaxed);
+                mLastClientH.store(clientH, std::memory_order_relaxed);
+            }
+        }
+        float const scale = JavaUIConfig::effectiveScale(percent, width, height, clientW, clientH);
+        if (std::abs(mLoggedDrawScale.exchange(scale, std::memory_order_relaxed) - scale) > 0.001f && mMod) {
+            mMod->getLogger().info(
+                "JavaUI: gui scale {}% window={}x{} bedrock={:.2f} automatic={:.0f} draw={:.3f}",
+                percent, clientW, clientH, clientW / width, JavaUIConfig::automaticGuiScale(clientW, clientH), scale
+            );
+        }
+        return scale;
+    } catch (...) {
+        return JavaUIConfig::effectiveScale(percent, width, height, clientW, clientH);
     }
 }
 
@@ -2097,24 +2370,19 @@ bool JavaUIMod::renderMenuPass(
         float sh   = clip._y1 - clip._y0;
         if (!(std::isfinite(sw) && std::isfinite(sh) && sw >= 64.0f && sh >= 64.0f)) return false;
 
+        float scale;
+        {
+            std::lock_guard lock(mMutex);
+            scale = drawScale(client, mConfig.guiScalePercent, sw, sh);
+        }
+        sw /= scale;
+        sh /= scale;
         mLastScreenW.store(sw, std::memory_order_relaxed);
         mLastScreenH.store(sh, std::memory_order_relaxed);
-        try {
-            auto gui = client.getGuiData();
-            if (auto* g = gui.get().get(); g && g->mScreenSizeDataValid) {
-                auto const& csz = raw(raw(g->mScreenSizeData).clientScreenSize);
-                if (std::isfinite(csz.x) && std::isfinite(csz.y) && csz.x >= 64.0f && csz.y >= 64.0f) {
-                    mLastClientW.store(csz.x, std::memory_order_relaxed);
-                    mLastClientH.store(csz.y, std::memory_order_relaxed);
-                }
-            }
-        } catch (...) {
-        }
-
         auto const ptr = getGuiCursorPos(sw, sh, mCachedHwnd, &mLastClientW, &mLastClientH);
 
         ClipRestoreGuard clipGuard(uictx);
-        NativeRenderer   nr(uictx, &client, clip._x0, clip._y0);
+        NativeRenderer   nr(uictx, &client, clip._x0, clip._y0, scale);
         {
             std::lock_guard lock(mMutex);
             if (ptr.x >= 0.0f && ptr.y >= 0.0f) mLastPointer = ptr;
@@ -2201,6 +2469,10 @@ void JavaUIMod::tickExitReturnToTitle(ClientInstance& client, double nowSec) noe
     if (client.isPlaying() || client.hasLevel()) return;
 
     EffectiveScreenState const es = resolveEffectiveScreenState(client);
+    if (isDialogScreenName(es.effectiveScreen)) {
+        std::lock_guard lock(mMutex);
+        if (mServerJoinAttempt) return; // a new join already asks something: not a leftover of the last session
+    }
     if (isStartScreenName(es.effectiveScreen) && !observedPlay) {
         std::lock_guard lock(mMutex);
         mReturnToTitleAfterExitUntilSec = 0.0;
@@ -2306,6 +2578,7 @@ void JavaUIMod::tickReconnectMachine(ClientInstance& client, double nowSec) noex
                 }
                 mOwnServerRoutes.store(mConfig.menu.replaceDisconnect, std::memory_order_release);
                 mJoinCleanupPending.store(false, std::memory_order_release);
+                mLateJoinErrorUntilSec.store(0.0, std::memory_order_release);
                 mServerJoinAttempt  = ServerJoinAttempt{ready->name, nowSec, nowSec};
                 mCancelJoinUntilSec = 0.0;
                 if (mRouter) {
@@ -2344,6 +2617,18 @@ void JavaUIMod::onClientUpdate(ClientInstance& client) noexcept {
         && !client.getMinecraftGame().isStartingGame() && isStartScreenName(resolveEffectiveScreenState(client).effectiveScreen)) {
         mDeferredGlobalStack = false;
         PackBridge::applySavedAtTitle(client, globalPacksPath(), mMod->getLogger());
+        mTitleRecompose = true;
+    }
+    tickDeferredStart(client, nowSec);
+    priority::tick();
+    if (mTitleRecompose && mMod) {
+        if (client.hasLevel() || client.isPlaying() || client.getLocalPlayer() || client.getMinecraftGame().isInGame()
+            || client.getMinecraftGame().isStartingGame()) {
+            mTitleRecompose = false; // entering a world composes the packs anyway
+        } else if (isStartScreenName(resolveEffectiveScreenState(client).effectiveScreen)) {
+            mTitleRecompose = false;
+            PackBridge::recomposeAtTitle(client, mMod->getLogger());
+        }
     }
     tickCancelJoinFallback(client, nowSec);
     tickResumeMachine(client, nowSec);
@@ -2539,6 +2824,7 @@ void JavaUIMod::beginLocalWorldLaunchLocked(std::string const& name, double nowS
     mPendingDisconnect.reset();
     mSessionReachedWorld = false;
     mCancelJoinUntilSec  = 0.0;
+    mLateJoinErrorUntilSec.store(0.0, std::memory_order_release); // an error from now on is this world's
     resetLoadingStateLocked(ui::LoadingContextKind::World, nowSec);
     mLocalLaunchSec    = nowSec;
     mLocalLaunchLogged = false;
@@ -2702,6 +2988,10 @@ void JavaUIMod::finishFailedJoin(ClientInstance& client) noexcept {
             if (mServerJoinAttempt || mPendingReconnect || mLocalLaunchSec > 0.0) return;
         }
         if (!mJoinCleanupPending.exchange(false, std::memory_order_acq_rel)) return;
+        if (steadyNowSec() < mLateTeardownUntilSec.load(std::memory_order_acquire)) { // that was the late one
+            mLateTeardownUntilSec.store(0.0, std::memory_order_release);
+            mLateWaitUntilSec.store(0.0, std::memory_order_release);
+        }
         mCancelJoinFallbackSec = 0.0;
         bool const wasBusy = !game.canStartLocalServer();
         bool const inGame = game.isInGame();
@@ -2783,6 +3073,20 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
 
     for (auto const& act : actions) {
         try {
+            if ((act.kind == PendingActionKind::LaunchWorld || act.kind == PendingActionKind::ConnectServer
+                 || act.kind == PendingActionKind::CreateWorld) && joinTeardownBusy(client, nowSec)) {
+                std::lock_guard lock(mMutex);
+                mDeferredStart         = act;
+                mDeferredStartSinceSec = nowSec;
+                resetLoadingStateLocked(act.kind == PendingActionKind::ConnectServer ? ui::LoadingContextKind::Server
+                                                                                      : ui::LoadingContextKind::World, nowSec);
+                if (mRouter) {
+                    mRouter->beginLaunchTransition(nowSec, 3.0);
+                    mRouter->openScreen(ui::MenuScreenId::Loading);
+                }
+                mOverlayOpen.store(false, std::memory_order_release);
+                continue;
+            }
             switch (act.kind) {
             case PendingActionKind::LaunchWorld: {
                 auto& game  = client.getMinecraftGame();
@@ -2838,6 +3142,7 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     mJoinCleanupPending.store(false, std::memory_order_release);
                     mServerJoinAttempt = ServerJoinAttempt{act.server.name, nowSec, nowSec};
                     mCancelJoinUntilSec = 0.0; // a new join ends an earlier Cancel's window
+                    mLateJoinErrorUntilSec.store(0.0, std::memory_order_release); // from now on errors are its own
                     if (mRouter) {
                         mRouter->beginLaunchTransition(nowSec, kServerJoinLaunchGraceSec);
                         mRouter->openScreen(ui::MenuScreenId::Loading);
@@ -2944,6 +3249,7 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                         || mLastInGame.load(std::memory_order_relaxed)) {
                         mTemporaryVanillaReturn     = true;
                         mSawNonStartSinceTempBypass = false;
+                        mSettingsHandoff.store(act.kind == PendingActionKind::OpenVanillaSettings ? 1 : 0, std::memory_order_release);
                     }
                 }
                 mOverlayOpen.store(false, std::memory_order_release);
@@ -3094,8 +3400,32 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                 refreshServersAsync();
                 break;
             }
-            case PendingActionKind::ApplySetting: {
-                OptionsBridge::applyToClient(client, act.setting);
+            case PendingActionKind::ApplySetting:
+                if (act.setting.id != "graphics_mode" && act.setting.id != "max_fps") {
+                    OptionsBridge::applyToClient(client, act.setting);
+                    break;
+                }
+                {
+                    bool const applied = OptionsBridge::applyToClient(client, act.setting);
+                    if (mMod && act.setting.id == "graphics_mode") {
+                        mMod->getLogger().info("JavaUI: graphics mode {} requested, applied={}", act.setting.cycleIndex, applied);
+                    }
+                }
+                [[fallthrough]];
+            case PendingActionKind::ReadSettings: {
+                // Query the engine outside mMutex, including after a rejected mode switch.
+                bool allowSwitch = false;
+                {
+                    std::lock_guard lock(mMutex);
+                    allowSwitch = mConfig.menu.allowGraphicsSwitch;
+                }
+                if (allowSwitch && OptionsBridge::allowGraphicsSwitch(client) && mMod) {
+                    mMod->getLogger().info("JavaUI: in-game graphics mode switching turned on");
+                }
+                auto settings = buildDefaultSettingsList();
+                OptionsBridge::readFromClient(client, settings);
+                std::lock_guard lock(mMutex);
+                if (mRouter) mRouter->setSettings(std::move(settings));
                 break;
             }
             case PendingActionKind::RequestPacks: {
@@ -3107,14 +3437,32 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     mMod->getLogger()
                 );
                 if (lists) {
+                    std::map<std::string, std::string> icons;
+                    for (auto const* list : {&lists->available, &lists->selected}) {
+                        for (auto const& p : *list) if (!p.iconPath.empty()) icons[p.uuid] = p.iconPath;
+                    }
+                    auto profiles = priority::read(client.getLocalPlayer() != nullptr, icons);
                     std::lock_guard lock(mMutex);
-                    if (mRouter) mRouter->setPackLists(std::move(*lists));
+                    if (mRouter) mRouter->setPackLists(std::move(*lists), std::move(profiles));
                 }
                 break;
             }
+            case PendingActionKind::SavePriority:
+                if (!priority::save(act.profiles)) {
+                    if (mMod) mMod->getLogger().warn("PPO settings changed or unavailable. Reopen Resource Packs and retry.");
+                } else if (!client.getLocalPlayer()) {
+                    mTitleRecompose = true;
+                } else if (act.profiles.liveReload && client.getLocalPlayer() && ll::service::getLevel().has_value()
+                           && std::none_of(actions.begin(), actions.end(), [](auto const& a) { return a.kind == PendingActionKind::ApplyPacks; })) {
+                    if (auto request = PackBridge::ppoRestackFunction()) request();
+                }
+                break;
             case PendingActionKind::ApplyPacks: {
                 if (!mMod || mGameDataRoot.empty()) break;
-                PackBridge::apply(client, act.packs, globalPacksPath(), savedPacksPath(), mMod->getLogger(), &mDeferredGlobalStack);
+                if (PackBridge::apply(client, act.packs, globalPacksPath(), savedPacksPath(), mMod->getLogger(), &mDeferredGlobalStack)
+                    && !client.getLocalPlayer()) {
+                    mTitleRecompose = true;
+                }
                 break;
             }
             case PendingActionKind::RequestGameRules: {
@@ -3149,6 +3497,17 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                 break;
             }
             case PendingActionKind::CancelJoin: {
+                {
+                    std::lock_guard lock(mMutex);
+                    if (mDeferredStart) { // nothing was started yet
+                        mDeferredStart.reset();
+                        if (mRouter) {
+                            mRouter->clearLaunchTransition();
+                            mRouter->openScreen(ui::MenuScreenId::Servers);
+                        }
+                        break;
+                    }
+                }
                 if (client.hasLevel() || client.isPlaying()) break;
                 // Still joining while Bedrock's joining screen is up, however long ago the join began (the Cancel
                 // button is drawn for as long as that screen shows).
@@ -3159,6 +3518,9 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     joining = onJoinScreen || mServerJoinAttempt.has_value() || (nowSec - mLastJoinScreenSeenSec) < 3.0;
                     if (!joining || mSessionReachedWorld || nowSec < mCancelJoinUntilSec) break;
                     mBlockPlayRouteUntilSec.store(nowSec + 10.0, std::memory_order_release);
+                    mLateJoinErrorUntilSec.store(nowSec + 30.0, std::memory_order_release);
+                    // Bedrock gives up on a server that does not answer about 4.2 s after it started to connect.
+                    if (mServerJoinAttempt) mLateWaitUntilSec.store(mServerJoinAttempt->startedAtSec + 5.0, std::memory_order_release);
                     // Java ConnectScreen Cancel: back to the server list; this is not a failed join or a kick.
                     mUserLeaveRequestedSec = nowSec;
                     mCancelJoinUntilSec    = nowSec + 10.0;
@@ -3194,8 +3556,10 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                 mCancelJoinFallbackSec = nowSec + 2.0;
                 break;
             }
+            case PendingActionKind::OpenPriorityFolder:
             case PendingActionKind::OpenPackFolder: {
-                std::filesystem::path folder = PackBridge::packFolder(client);
+                std::filesystem::path folder = act.kind == PendingActionKind::OpenPriorityFolder
+                    ? priority::root() / "packs" : PackBridge::packFolder(client);
                 std::error_code       ec;
                 if (folder.empty() || !std::filesystem::is_directory(folder, ec)) {
                     if (mMod) mMod->getLogger().warn("JavaUI: resource pack folder not found");
@@ -3231,10 +3595,12 @@ bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl&
         auto action = tooltipPass.route(&ctx, &owner, ContainerBridge::instance().getCurrentTooltip(tooltipScreen, tip));
         if (action == TooltipAction::Vanilla) return false;
         UiStyle style{};
+        int percent;
         {
             std::lock_guard lock(mMutex);
             if (!mConfig.enabled) return false;
             style = mConfig.uiStyle;
+            percent = mConfig.guiScalePercent;
         }
         if (tooltipPass.owner == &owner) return true;
         // An explicitly bound, different label belongs to a button/tab, not the hovered stack.
@@ -3249,8 +3615,11 @@ bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl&
         auto ci = ll::service::getClientInstance();
         if (!ci) return false;
         auto const clip = ctx.getFullClippingRectangle();
-        float const sw = clip._x1 - clip._x0, sh = clip._y1 - clip._y0;
+        float sw = clip._x1 - clip._x0, sh = clip._y1 - clip._y0;
         if (!std::isfinite(sw) || !std::isfinite(sh) || sw < 64 || sh < 64) return false;
+        float const scale = drawScale(ci.value(), percent, sw, sh);
+        sw /= scale;
+        sh /= scale;
         auto const ptr = getGuiCursorPos(sw, sh, mCachedHwnd, &mLastClientW, &mLastClientH);
         tip.cursorX = ptr.x;
         tip.cursorY = ptr.y;
@@ -3265,7 +3634,7 @@ bool JavaUIMod::renderContainerTooltip(MinecraftUIRenderContext& ctx, UIControl&
         } restore{saved, saved};
         saved.reset();
         ClipRestoreGuard clipGuard(ctx);
-        NativeRenderer nr(ctx, &ci.value(), clip._x0, clip._y0);
+        NativeRenderer nr(ctx, &ci.value(), clip._x0, clip._y0, scale);
         if (!ui::renderJavaTooltip(nr, tip, style, sw, sh)) return false;
         tooltipPass.owner = &owner;
         return true;
@@ -3289,12 +3658,15 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
             PendingAction a;
             a.kind  = PendingActionKind::LaunchWorld;
             a.world = w;
+            // Called by the router, so mMutex is held. The loading screen is drawn before the action runs.
+            if (!mLastInGame.load(std::memory_order_relaxed)) resetLoadingStateLocked(ui::LoadingContextKind::World, steadyNowSec());
             enqueueAction(std::move(a));
         };
         cbs.onConnectServer = [this](SavedServer const& s) {
             PendingAction a;
             a.kind   = PendingActionKind::ConnectServer;
             a.server = s;
+            if (!mLastInGame.load(std::memory_order_relaxed)) resetLoadingStateLocked(ui::LoadingContextKind::Server, steadyNowSec());
             enqueueAction(std::move(a));
         };
         cbs.onResumeGame = [this]() {
@@ -3359,6 +3731,12 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
         cbs.onPlayClick = [this]() {
             enqueueAction(PendingAction{PendingActionKind::PlayClick});
         };
+        cbs.onPriorityFolder = [this]() { enqueueAction(PendingAction{PendingActionKind::OpenPriorityFolder}); };
+        cbs.onSavePriority = [this](PriorityProfiles profiles) {
+            PendingAction a{PendingActionKind::SavePriority};
+            a.profiles = std::move(profiles);
+            enqueueAction(std::move(a));
+        };
         cbs.onRequestPacks = [this]() {
             enqueueAction(PendingAction{PendingActionKind::RequestPacks});
         };
@@ -3413,6 +3791,12 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     } catch (...) {
         mTooltipHookInstalled.store(false);
     }
+    try {
+        mFontHookInstalled.store(JavaUIFontTypeHook::hook() == 0);
+    } catch (...) {
+        mFontHookInstalled.store(false);
+    }
+    if (!mFontHookInstalled.load()) self.getLogger().warn("JavaUI: Bedrock's dialogs keep its own font (hook unavailable).");
     if (!mTooltipHookInstalled.load()) self.getLogger().warn("JavaUI: using vanilla hover text (hook unavailable).");
     // Optional: without it the Disconnect screen still appears, just with generic reason text.
     if (!mDisconnectHookInstalled.load(std::memory_order_acquire)) {
@@ -3440,7 +3824,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     if (!mRouteHooksInstalled.load(std::memory_order_acquire)) {
         bool pushOk   = false;
         bool goBackOk = false;
-        bool traceOk  = true;
+        bool traceOk  = false;
         try {
             pushOk   = (JavaUIRouterPushHook::hook() == 0);
             goBackOk = (JavaUIRouterGoBackHook::hook() == 0);
@@ -3450,7 +3834,10 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
             }
         } catch (...) {
         }
-        mRouteHooksInstalled.store(true, std::memory_order_release);
+        mRoutePushHook   = pushOk;
+        mRouteGoBackHook = goBackOk;
+        mRouteTraceHook  = traceOk;
+        mRouteHooksInstalled.store(pushOk || goBackOk || traceOk, std::memory_order_release);
         // The death route may only be blocked when Bedrock's matching goBack() can be skipped too.
         mRouteBlockingReady.store(pushOk && goBackOk, std::memory_order_release);
         self.getLogger().info(
@@ -3518,16 +3905,61 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                 if (isProgressScreenName(viewName)) {
                     // Java's loading / connecting screens show the menu background over the panorama, so the
                     // Bedrock progress panel is hidden (its ScreenView::render keeps running) instead of covered.
-                    bool hidePanel = false;
+                    // While loading, the way to its resource pack dialog stays open, and the dialog is never hidden:
+                    // the join waits for the answer.
+                    bool             hidePanel = false;
+                    bool             hideRoot  = false;
+                    bool             popupOnly = false;
+                    char const*      reveal    = nullptr;
+                    auto const       root      = viewRoot(ev.screenView());
                     {
                         std::lock_guard lock(mMutex);
-                        hidePanel = mRouter && isMenuTakeoverActiveLocked() && mConfig.menu.replaceLoadingScreen
-                                 && !mRouter->isVanillaBypass()
-                                 && ((mRouter->currentScreen() == ui::MenuScreenId::Loading
-                                      && ui::loadingScreenIsTranslucent(mConfig.uiStyle, mLoadingKind))
-                                     || mPendingDisconnect || steadyNowSec() < mCancelJoinUntilSec);
+                        double const now = steadyNowSec();
+                        if (mRouter && isMenuTakeoverActiveLocked() && mConfig.menu.replaceLoadingScreen && !mRouter->isVanillaBypass()) {
+                            hideRoot = mPendingDisconnect || keepingJoinResultLocked() || now < mCancelJoinUntilSec;
+                            if (mJoinPopupOpen && !hideRoot && root && mServerJoinAttempt
+                                && (isServerJoinScreenName(es.effectiveScreen) || isServerJoinScreenName(viewName))
+                                && !progressHider.hasPopup(*root)) {
+                                mJoinPopupOpen = false;
+                                mBedrockProgress = false;
+                                mJoinCoveredSinceSec = now;
+                                mRouter->openScreen(ui::MenuScreenId::Loading);
+                                if (mMod && mConfig.verboseLog) mMod->getLogger().info("JavaUI: join dialog closed, resuming Java loading");
+                            }
+                            bool const covering = !hideRoot && !mBedrockProgress && root != nullptr
+                                               && mRouter->currentScreen() == ui::MenuScreenId::Loading;
+                            if (covering && mLoadingKind != ui::LoadingContextKind::Saving) {
+                                bool const join = mServerJoinAttempt.has_value() || isServerJoinScreenName(es.effectiveScreen);
+                                if (join && mJoinCoveredSinceSec < 0.0) mJoinCoveredSinceSec = now;
+                                if (progressHider.hasPopup(*root)) {
+                                    mJoinPopupOpen = true;
+                                    reveal = "a dialog";
+                                }
+                                else if (progressHider.hasNewPart(root)) reveal = "a new part";
+                                else if (join && now - mJoinCoveredSinceSec > kJoinCoveredMaxSec) reveal = "a long wait";
+                            }
+                            if (reveal) {
+                                mBedrockProgress = true;
+                                mLoadingPanelHidden.store(false, std::memory_order_release);
+                                mRouter->closeOverlay();
+                                mOverlayOpen.store(false, std::memory_order_release);
+                            } else if (covering && ui::loadingScreenIsTranslucent(mConfig.uiStyle, mLoadingKind)) {
+                                hidePanel = true;
+                            }
+                            popupOnly = mJoinPopupOpen && mBedrockProgress && !hideRoot;
+                        }
                     }
-                    setRootHidden(ev.screenView(), hidePanel);
+                    if (reveal && mMod) mMod->getLogger().info("JavaUI: showing Bedrock's loading screen: {}", reveal);
+                    if (root) {
+                        // A screen without a place for dialogs is hidden as a whole.
+                        // Behind the resource pack question the panel stays hidden too (no frame of Bedrock's
+                        // connecting screen), but clicks go to Bedrock: mLoadingPanelHidden stays off.
+                        if (hidePanel) hideRoot = !progressHider.hide(root);
+                        else if (popupOnly) progressHider.hide(root);
+                        else progressHider.restore(*root);
+                    }
+                    setRootHidden(ev.screenView(), hideRoot);
+                    hidePanel = hidePanel || hideRoot;
                     mLoadingPanelHidden.store(hidePanel, std::memory_order_relaxed);
                     if (hidePanel) mLoadingPanelHiddenFrames.fetch_add(1, std::memory_order_relaxed);
                     return;
@@ -3612,10 +4044,21 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         // then, and nothing of it may show while a world is starting or loaded.
                         bool const withinJoin = isStartScreenName(viewName) && mRouter && !mTemporaryVanillaReturn
                                              && nowSec >= mReturnToTitleAfterExitUntilSec
-                                             && (mLastInGame.load(std::memory_order_relaxed)
+                                             && (keepingJoinResultLocked() || mLastInGame.load(std::memory_order_relaxed)
                                                  || mRouter->isLaunchTransitionActive(nowSec)
                                                  || mLocalLaunchPending.load(std::memory_order_acquire));
-                        if ((withinResume || withinExit || withinJoin) && isMenuTakeoverActiveLocked() && mRouter && !mRouter->isVanillaBypass()) {
+                        // Bedrock's pause screen already draws for some frames before it is the top scene (and after).
+                        // The Java one replaces it as soon as it is. Bounded, so it can never stay invisible.
+                        bool pauseTransition = false;
+                        if (viewName == "pause_screen" && mConfig.menu.replacePauseScreen && !mTemporaryVanillaReturn) {
+                            if (nowSec - mPauseBelowLastSec > 0.25) mPauseBelowSinceSec = nowSec;
+                            mPauseBelowLastSec = nowSec;
+                            pauseTransition    = nowSec - mPauseBelowSinceSec < 1.0;
+                        }
+                        bool const underProgress = isStartScreenName(viewName) && isProgressScreenName(es.effectiveScreen)
+                                                && mConfig.menu.replaceTitleScreen && mConfig.menu.replaceLoadingScreen
+                                                && !mTemporaryVanillaReturn && mRouter && mRouter->isOpen();
+                        if ((withinResume || withinExit || withinJoin || pauseTransition || underProgress) && isMenuTakeoverActiveLocked() && mRouter && !mRouter->isVanillaBypass()) {
                             ev.cancel();
                         }
                     }
@@ -3674,8 +4117,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                     ui::LiveMenuContext ctx;
                     {
                         std::lock_guard lock(mMutex);
-                        if (!mPendingDisconnect || now >= mReturnToTitleAfterExitUntilSec || !mRouter
-                            || !isMenuTakeoverActiveLocked() || mRouter->isVanillaBypass() || mTemporaryVanillaReturn
+                        bool const late = now < mLateTeardownUntilSec.load(std::memory_order_acquire) && keepingJoinResultLocked();
+                        if ((!late && ((!mPendingDisconnect && now >= mCancelJoinUntilSec) || now >= mReturnToTitleAfterExitUntilSec))
+                            || !mRouter || !isMenuTakeoverActiveLocked() || mRouter->isVanillaBypass() || mTemporaryVanillaReturn
                             || !mConfig.menu.replaceDisconnect) return;
                         openPostExitCoverLocked(ctx, now);
                     }
@@ -3690,12 +4134,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                 double const nowSec = steadyNowSec();
                 auto&        uictx  = ev.uiRenderContext();
                 auto         clip   = uictx.getFullClippingRectangle();
-                float const  sw     = clip._x1 - clip._x0;
-                float const  sh     = clip._y1 - clip._y0;
+                float        sw     = clip._x1 - clip._x0;
+                float        sh     = clip._y1 - clip._y0;
                 if (!(std::isfinite(sw) && std::isfinite(sh) && sw >= 64.0f && sh >= 64.0f)) return;
-
-                mLastScreenW.store(sw, std::memory_order_relaxed);
-                mLastScreenH.store(sh, std::memory_order_relaxed);
 
                 // HoverTextRenderer owns the tooltip pass. Never draw it again on HUD/overlay views.
                 if (isContainerScreenName(viewName) || ContainerBridge::instance().isContainerOpen()) {
@@ -3749,8 +4190,11 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         shouldDrawLoading = (mRouter && isMenuTakeoverActiveLocked() && mConfig.menu.replaceLoadingScreen
                                              && !mRouter->isVanillaBypass()
                                              && (mRouter->currentScreen() == ui::MenuScreenId::Loading
-                                                 || mRouter->currentScreen() == ui::MenuScreenId::Disconnect
-                                                 || mRouter->currentScreen() == ui::MenuScreenId::Servers));
+                                                 || ui::keepMenuDuringLateTeardown(mRouter->currentScreen())));
+                        // Once per frame: the title below the progress screen gets this event, too, and a second
+                        // translucent layer looks darker.
+                        if (isProgressScreenName(viewName)) mProgressViewDrawnSec = nowSec;
+                        else if (nowSec - mProgressViewDrawnSec < 0.25) shouldDrawLoading = false;
                     }
                     if (shouldDrawLoading) {
                         renderMenuPass(ci, uictx, ctx, nowSec);
@@ -3803,7 +4247,14 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                     if (!(hudClean && (cfgCopy.hud.enabled || showTab)) && !pauseOpen) return;
 
                     ClipRestoreGuard clipGuard(uictx);
-                    NativeRenderer   nr(uictx, &ci, clip._x0, clip._y0);
+                    float const scale = drawScale(ci, cfgCopy.guiScalePercent, sw, sh);
+                    sw /= scale;
+                    sh /= scale;
+                    if (pauseOpen) {
+                        mLastScreenW.store(sw, std::memory_order_relaxed);
+                        mLastScreenH.store(sh, std::memory_order_relaxed);
+                    }
+                    NativeRenderer   nr(uictx, &ci, clip._x0, clip._y0, scale);
 
                     if (hudClean && cfgCopy.hud.enabled) {
                         HudSnapshot snap = mHudCollector.collectHud(ci, nowSec);
@@ -3880,6 +4331,10 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                 bool tabEnabled  = true;
                 {
                     std::lock_guard lock(mMutex);
+                    if (down && (vk == VK_ESCAPE || vk == VK_RETURN || vk == VK_SPACE) && mServerJoinAttempt
+                        && (mBedrockProgress || nowSec - mServerJoinAttempt->lastDialogSec < 0.5)) {
+                        mServerJoinAttempt->lastNativeInputSec = nowSec;
+                    }
                     toggleKeyVk = mConfig.vanillaToggleKeyVk;
                     tabKeyVk    = mConfig.tab.tabKeyVk;
                     tabHold     = mConfig.tab.holdMode;
@@ -3896,6 +4351,24 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         mRouter->setVanillaBypass(next);
                         mOverlayOpen.store(false, std::memory_order_release);
                         if (next) {
+                            mOwnServerRoutes.store(false);
+                            mServerMenuVisible.store(false);
+                            mBlockPlayRouteUntilSec.store(0.0);
+                            mLateJoinErrorUntilSec.store(0.0);
+                            mLateTeardownUntilSec.store(0.0);
+                            mLateWaitUntilSec.store(0.0);
+                            mDeferredStart.reset();
+                            mHideOreUIUntilSec.store(0.0);
+                            mHideOreUIGraceUntilSec.store(0.0);
+                            mHideOreUIForLaunchUntilSec.store(0.0);
+                            mReturnToTitleAfterExitUntilSec = 0.0;
+                            mExitTransitionUntilSec = 0.0;
+                            mCancelJoinUntilSec = 0.0;
+                            mLastJoinScreenSeenSec = -1.0e9;
+                            clearServerJoinAttemptLocked();
+                            mPendingDisconnect.reset();
+                            mPendingReconnect.reset();
+                            mRouter->clearLaunchTransition();
                             enqueueAction(PendingAction{PendingActionKind::OpenVanillaUi});
                         }
                     }
@@ -4032,6 +4505,10 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         if (mRouter && isMenuTakeoverActiveLocked() && !mRouter->isVanillaBypass()
                             && mRouter->currentScreen() == ui::MenuScreenId::Loading) {
                             loadingShown = true;
+                        }
+                        if (!loadingShown && actionId == MouseAction::ActionLeft && !isDown && mServerJoinAttempt
+                            && (mBedrockProgress || nowSec - mServerJoinAttempt->lastDialogSec < 0.5)) {
+                            mServerJoinAttempt->lastNativeInputSec = nowSec;
                         }
                         if (loadingShown && isButton && !isDown && btnIdx < mVanillaHeldMouseButtons.size()
                             && mVanillaHeldMouseButtons[btnIdx]) {
@@ -4192,9 +4669,28 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
             std::string const packetMessage = packet.has_value() ? localizeDisconnectMessage(packet->message) : std::string{};
             {
                 std::lock_guard lock(mMutex);
+                if (mRouter && mRouter->isVanillaBypass() && !mTemporaryVanillaReturn) {
+                    mSessionReachedWorld = false;
+                    mSessionRemote = false;
+                    mLastJoinScreenSeenSec = -1.0e9;
+                    if (mMod && mConfig.verboseLog) mMod->getLogger().info("JavaUI: native exit during manual bypass");
+                    return;
+                }
                 // Java shows DisconnectedScreen whenever the server connection ends without the player asking:
                 // a join that never reached the world ("Failed to connect to the server") or a kick while
                 // playing ("Connection Lost"). Bedrock instead drops back to its own Play screen.
+                // Bedrock's own progress screen was up for its resource pack dialog, and the join ended without an
+                // error: the player declined or cancelled there. The same as Cancel on Java's connecting screen.
+                if (mServerJoinAttempt && !mSessionReachedWorld
+                    && likelyJoinCancel(nowSec, mServerJoinAttempt->lastNativeInputSec,
+                                        mDisconnectRouteSec.load(std::memory_order_acquire), packet.has_value())) {
+                    if (mMod) mMod->getLogger().info("JavaUI: join ended by the player on Bedrock's screen");
+                    mLateJoinErrorUntilSec.store(nowSec + 30.0, std::memory_order_release);
+                    mUserLeaveRequestedSec          = nowSec;
+                    mCancelJoinUntilSec             = nowSec + 10.0;
+                    mReturnToTitleAfterExitUntilSec = nowSec + 10.0;
+                    mJoinCleanupPending.store(true, std::memory_order_release);
+                }
                 bool const userLeave   = (nowSec - mUserLeaveRequestedSec) < 15.0;
                 bool const reconnect   = mPendingReconnect.has_value();
                 bool const cancelled   = nowSec < mCancelJoinUntilSec; // Cancel on the connecting screen
@@ -4309,7 +4805,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     );
 
     self.getLogger().info(
-        "JavaUI v1.0.3 enabled (style={}, pack={}, mercury={}).",
+        "JavaUI v1.1.0 enabled (style={}, pack={}, mercury={}).",
         toString(initCfg.uiStyle),
         PackPinner::instance().statusSummary(),
         mMercuryDetected.load(std::memory_order_acquire) ? "deferred" : "none"
@@ -4363,37 +4859,8 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
     }
 
     mHideOreUIUntilSec.store(0.0, std::memory_order_release);
-    if (mTooltipHookInstalled.exchange(false)) {
-        try { JavaUIHoverTextHook::unhook(); } catch (...) {}
-    }
-    if (mOreUIHookInstalled.exchange(false, std::memory_order_acq_rel)) {
-        try {
-            JavaUIOreUISceneRenderHook::unhook();
-        } catch (...) {
-        }
-    }
-    mRouteBlockingReady.store(false, std::memory_order_release);
-    mOwnServerRoutes.store(false, std::memory_order_release);
-    mServerMenuVisible.store(false, std::memory_order_release);
-    mJoinCleanupPending.store(false, std::memory_order_release);
-    mBlockDeathRoute.store(false, std::memory_order_release);
-    mBlockPlayRouteUntilSec.store(0.0, std::memory_order_release);
-    mProgressRouteSinceSec.store(0.0, std::memory_order_release);
-    if (mRouteHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
-        if constexpr (kDiagRouteTrace) {
-            try { JavaUIRouterReplaceHook::unhook(); } catch (...) {}
-        }
-        try { JavaUIRouterGoBackHook::unhook(); } catch (...) {}
-        try { JavaUIRouterPushHook::unhook(); } catch (...) {}
-        try { JavaUIRouterOnChangeHook::unhook(); } catch (...) {}
-    }
-    if (mDisconnectHookInstalled.exchange(false, std::memory_order_acq_rel)) {
-        try {
-            JavaUIDisconnectPacketReadHook::unhook();
-        } catch (...) {
-        }
-    }
-    auto removeHook = [](bool& installed, auto unhook) {
+    // A hook counts as gone only when it really was removed.
+    auto removeHook = [](auto& installed, auto unhook) {
         if (!installed) return;
         try {
             if (unhook()) installed = false;
@@ -4401,21 +4868,67 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
             // Still try to release the other hooks.
         }
     };
+    removeHook(mFontHookInstalled, [] { return JavaUIFontTypeHook::unhook(); });
+    removeHook(mTooltipHookInstalled, [] { return JavaUIHoverTextHook::unhook(); });
+    removeHook(mOreUIHookInstalled, [] { return JavaUIOreUISceneRenderHook::unhook(); });
+    mRouteBlockingReady.store(false, std::memory_order_release);
+    mOwnServerRoutes.store(false, std::memory_order_release);
+    mServerMenuVisible.store(false, std::memory_order_release);
+    mJoinCleanupPending.store(false, std::memory_order_release);
+    mBlockDeathRoute.store(false, std::memory_order_release);
+    mBlockPlayRouteUntilSec.store(0.0, std::memory_order_release);
+    mLateJoinErrorUntilSec.store(0.0, std::memory_order_release);
+    mLateWaitUntilSec.store(0.0, std::memory_order_release);
+    mLateTeardownUntilSec.store(0.0, std::memory_order_release);
+    mProgressRouteSinceSec.store(0.0, std::memory_order_release);
+    if constexpr (kDiagRouteTrace) {
+        try { JavaUIRouterReplaceHook::unhook(); } catch (...) {}
+    }
+    removeHook(mRouteGoBackHook, [] { return JavaUIRouterGoBackHook::unhook(); });
+    removeHook(mRoutePushHook, [] { return JavaUIRouterPushHook::unhook(); });
+    removeHook(mRouteTraceHook, [] { return JavaUIRouterOnChangeHook::unhook(); });
+    mRouteHooksInstalled.store(mRouteGoBackHook || mRoutePushHook || mRouteTraceHook, std::memory_order_release);
+    removeHook(mDisconnectHookInstalled, [] { return JavaUIDisconnectPacketReadHook::unhook(); });
     removeHook(mHudTickInstalled, [] { return JavaUIHudTickHook::unhook(); });
     removeHook(mGrabMouseInstalled, [] { return JavaUIGrabMouseHook::unhook(); });
     removeHook(mClientUpdateInstalled, [] { return JavaUIClientUpdateHook::unhook(); });
 
+    // Nothing enters any more: let a call that was already inside (it may be in Bedrock's own code) come out.
+    for (int i = 0; i < 500 && mInFlight.load(std::memory_order_acquire) > 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
     {
+        // Nothing chosen or started in this session may run after the mod is enabled again.
         std::lock_guard lock(mMutex);
         mRouter.reset();
+        mDeferredStart.reset();
+        mServerJoinAttempt.reset();
+        mPendingReconnect.reset();
+        mPendingDisconnect.reset();
+        mCancelJoinUntilSec             = 0.0;
+        mReturnToTitleAfterExitUntilSec = 0.0;
+        mExitTransitionUntilSec         = 0.0;
+        mLocalLaunchSec                 = 0.0;
+        mTemporaryVanillaReturn         = false;
+        mSawNonStartSinceTempBypass     = false;
     }
+    mCancelJoinFallbackSec = 0.0;
+    mTitleRecompose        = false;
+    mLocalLaunchPending.store(false, std::memory_order_release);
+    mSettingsHandoff.store(0, std::memory_order_release);
     {
         std::lock_guard lock(mActionMutex);
         mPendingActions.clear();
     }
 
-    if (mHudTickInstalled || mGrabMouseInstalled || mClientUpdateInstalled) {
-        self.getLogger().error("JavaUI: failed to remove required hooks.");
+    if (mHudTickInstalled || mGrabMouseInstalled || mClientUpdateInstalled || mFontHookInstalled || mTooltipHookInstalled
+        || mOreUIHookInstalled || mRouteHooksInstalled || mDisconnectHookInstalled) {
+        self.getLogger().error("JavaUI: failed to remove some hooks.");
+        return false;
+    }
+    if (int const busy = static_cast<int>(mInFlight.load(std::memory_order_acquire)); busy > 0) {
+        self.getLogger().warn("JavaUI: {} hook call(s) still running while disabling.", busy);
         return false;
     }
     self.getLogger().info("JavaUI disabled cleanly.");

@@ -1,5 +1,51 @@
 # JavaUI
 
+## v1.1.0
+
+### Added
+
+- PackPriorityOverride (PPO) is bundled and off by default. Set `embeddedPpo` to `true` to give your packs priority over a server's, with a page for all places and one per server or world.
+- Resource pack changes apply on the title screen, and in local worlds with PPO, when you press Done. The screen opens on the page you used last.
+- Video settings: graphics mode (Fast, Fancy, Vibrant Visuals).
+- GUI scale for JavaUI from 50% to 150%, independent of Bedrock's own GUI scale.
+- Java-style screens for the server trust, resource pack and online play questions.
+
+### Changed
+
+- JavaUI turns on Bedrock's "allow in-game graphics mode switching" option on the title screen. Set `menu.allowGraphicsSwitch` to `false` to leave it alone.
+
+### Fixed
+
+- The trust and resource pack questions were hidden behind the connecting screen, so some servers could not be joined.
+- A server that does not answer now shows "Can't connect to server" instead of a loading screen.
+- Cancelling a connection no longer brings up Bedrock's error screen, and the menus stay usable meanwhile.
+- The frame rate limit kept falling back from unlimited to 30 or 60.
+- Bedrock's settings return to JavaUI when they were opened in a world.
+- Several moments in which Bedrock's own menus showed for a frame.
+
+### 日本語
+
+**追加**
+
+- PackPriorityOverride（PPO）を内蔵しました。初期状態はオフです。`embeddedPpo` を `true` にすると、サーバーのリソースパックより自分のパックを優先できます。設定は共通と、サーバー・ワールド別に分けられます。
+- リソースパックの変更が、タイトル画面と、PPO が有効なローカルワールドでは「完了」を押した時点で反映されます。前回開いていたページから始まります。
+- ビデオ設定に描画モード（処理優先・描画優先・バイブラントビジュアルズ）を追加しました。
+- JavaUI の GUI サイズを 50〜150% で変更できます。統合版の GUI の大きさには影響されません。
+- サーバーの信頼、リソースパック、オンラインプレイの確認画面を Java 版風にしました。
+
+**変更**
+
+- タイトル画面で、統合版の「ゲーム内のグラフィックモードの切り替えを許可する」をオンにします。変更したくない場合は `menu.allowGraphicsSwitch` を `false` にしてください。
+
+**修正**
+
+- 信頼とリソースパックの確認が接続中の画面に隠れ、参加できないサーバーがありました。
+- 応答のないサーバーでは、読み込み画面の代わりに「サーバーに接続できません」と表示します。
+- 接続をキャンセルしたあとに統合版のエラー画面が出ることがなくなり、その間もメニューを操作できます。
+- 最大フレームレートが無制限から 30 や 60 に戻る不具合を直しました。
+- ワールド内で統合版の設定を開いて戻ると、JavaUI に戻るようになりました。
+- 統合版のメニューが一瞬表示される場面を減らしました。
+
 ## Android v0.1.0 (preview)
 
 First Android version, for LeviLauncher and Minecraft Bedrock 1.26.71.1 (ARM64) only. The Windows version is not changed.

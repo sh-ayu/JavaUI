@@ -176,14 +176,14 @@ void MenuRouter::renderOptionsCategory(
             });
         } else if (it.kind == SettingControlKind::Cycle) {
             addButton(r, rect, label, ptr, [this, idx]() {
-                if (idx >= mSettings.size() || mSettings[idx].cycleLabels.empty()) return;
+                if (idx >= mSettings.size() || mSettings[idx].cycleLabels.size() < 2) return;
                 mSettings[idx].cycleIndex = (mSettings[idx].cycleIndex + 1) % static_cast<int>(mSettings[idx].cycleLabels.size());
                 if (mSettings[idx].category == "JavaUI") {
                     applyJavaUISettingToConfig(mSettings[idx]);
                 } else if (mCallbacks.onApplySetting) {
                     mCallbacks.onApplySetting(mSettings[idx]);
                 }
-            });
+            }, it.cycleLabels.size() > 1);
         }
     }
     r.popClip();

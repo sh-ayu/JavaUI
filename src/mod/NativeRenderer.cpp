@@ -35,12 +35,12 @@ using llcompat::raw;
 namespace javaui::mod {
 namespace {
 
-RectangleArea toArea(ui::Rect const& r, float ox, float oy) noexcept {
+RectangleArea toArea(ui::Rect const& r, float ox, float oy, float guiScale) noexcept {
     RectangleArea a;
-    a._x0 = r.x0 + ox;
-    a._y0 = r.y0 + oy;
-    a._x1 = r.x1 + ox;
-    a._y1 = r.y1 + oy;
+    a._x0 = r.x0 * guiScale + ox;
+    a._y0 = r.y0 * guiScale + oy;
+    a._x1 = r.x1 * guiScale + ox;
+    a._y1 = r.y1 * guiScale + oy;
     return a;
 }
 
@@ -101,9 +101,10 @@ NativeRenderer::NativeRenderer(
     MinecraftUIRenderContext& ctx,
     ClientInstance*           client,
     float                     originX,
-    float                     originY
+    float                     originY,
+    float                     guiScale
 ) noexcept
-: mCtx(ctx), mOriginX(originX), mOriginY(originY) {
+: mCtx(ctx), mOriginX(originX), mOriginY(originY), mScale(guiScale) {
     try {
         mSavedTextAlpha    = ctx.getTextAlpha();
         mHasSavedTextAlpha = true;
@@ -178,7 +179,7 @@ void NativeRenderer::fillRect(ui::Rect const& r, ui::Color const& c) {
     }
     try {
         flush();
-        mCtx.fillRectangle(toArea(r, mOriginX, mOriginY), toMceColor(c), c.a);
+        mCtx.fillRectangle(toArea(r, mOriginX, mOriginY, mScale), toMceColor(c), c.a);
     } catch (...) {
     }
 }
@@ -192,8 +193,8 @@ void NativeRenderer::drawBorder(ui::Rect const& r, ui::Color const& c, float thi
     try {
         flush();
         float const safeThick = std::isfinite(thickness) ? thickness : 1.0f;
-        int         thick     = std::max(1, static_cast<int>(std::lround(safeThick)));
-        mCtx.drawRectangle(toArea(r, mOriginX, mOriginY), toMceColor(c), c.a, thick);
+        int         thick     = std::max(1, static_cast<int>(std::lround(safeThick * mScale)));
+        mCtx.drawRectangle(toArea(r, mOriginX, mOriginY, mScale), toMceColor(c), c.a, thick);
     } catch (...) {
     }
 }
@@ -218,16 +219,16 @@ void NativeRenderer::drawText(
         ui::Rect    vert{r.x0, yStart, r.x1, yStart + lineH + 2.0f};
 
         auto             mcAlign = toMcAlign(align);
-        TextMeasureData  measure{s, 0.0f, shadow, false, false, mcAlign};
+        TextMeasureData  measure{s * mScale, 0.0f, shadow, false, false, mcAlign};
         CaretMeasureData caret{0, false};
 
         // Always pass owned std::string&& because drawText queues TextItems until flushText().
         std::string owned(text);
         Font*       font = selectFontFor(owned);
         if (font) {
-            mCtx.drawText(*font, toArea(vert, mOriginX, mOriginY), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
+            mCtx.drawText(*font, toArea(vert, mOriginX, mOriginY, mScale), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
         } else {
-            mCtx.drawDebugText(toArea(vert, mOriginX, mOriginY), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
+            mCtx.drawDebugText(toArea(vert, mOriginX, mOriginY, mScale), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
         }
         mHasPendingText = true;
     } catch (...) {
@@ -278,8 +279,8 @@ void NativeRenderer::drawTextTransformed(
         float const rad = degrees * 0.017453292519943295f;
         float const a   = std::cos(rad) * scale;
         float const b   = std::sin(rad) * scale;
-        float const px  = pivotX + mOriginX;
-        float const py  = pivotY + mOriginY;
+        float const px  = pivotX * mScale + mOriginX;
+        float const py  = pivotY * mScale + mOriginY;
         glm::mat4x4 xf(1.0f);
         xf[0][0] = a;
         xf[0][1] = b;
@@ -297,14 +298,14 @@ void NativeRenderer::drawTextTransformed(
         ui::Rect    vert{local.x0 + pivotX, yStart + pivotY, local.x1 + pivotX, yStart + pivotY + lineH + 2.0f};
 
         auto             mcAlign = toMcAlign(align);
-        TextMeasureData  measure{1.0f, 0.0f, shadow, false, false, mcAlign};
+        TextMeasureData  measure{mScale, 0.0f, shadow, false, false, mcAlign};
         CaretMeasureData caret{0, false};
         std::string      owned(text);
         Font*            font = selectFontFor(owned);
         if (font) {
-            mCtx.drawText(*font, toArea(vert, mOriginX, mOriginY), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
+            mCtx.drawText(*font, toArea(vert, mOriginX, mOriginY, mScale), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
         } else {
-            mCtx.drawDebugText(toArea(vert, mOriginX, mOriginY), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
+            mCtx.drawDebugText(toArea(vert, mOriginX, mOriginY, mScale), std::move(owned), toMceColor(c), c.a, mcAlign, measure, caret);
         }
         mCtx.flushText(0.016f, std::nullopt);
     } catch (...) {
@@ -341,7 +342,7 @@ void NativeRenderer::pushClip(ui::Rect const& r) {
         clipped.x1 = std::max(clipped.x0, clipped.x1);
         clipped.y1 = std::max(clipped.y0, clipped.y1);
         mClipStack.push_back(clipped);
-        mCtx.setClippingRectangle(toArea(clipped, mOriginX, mOriginY));
+        mCtx.setClippingRectangle(toArea(clipped, mOriginX, mOriginY, mScale));
     } catch (...) {
     }
 }
@@ -354,7 +355,7 @@ void NativeRenderer::popClip() {
         if (mClipStack.empty()) {
             mCtx.setFullClippingRectangle();
         } else {
-            mCtx.setClippingRectangle(toArea(mClipStack.back(), mOriginX, mOriginY));
+            mCtx.setClippingRectangle(toArea(mClipStack.back(), mOriginX, mOriginY, mScale));
         }
     } catch (...) {
     }
@@ -377,8 +378,8 @@ bool NativeRenderer::drawVanillaTexture(
         if (!isTextureReady(tex)) return false;
 
         flush();
-        glm::vec2 pos(dest.x0 + mOriginX, dest.y0 + mOriginY);
-        glm::vec2 size(dest.width(), dest.height());
+        glm::vec2 pos(dest.x0 * mScale + mOriginX, dest.y0 * mScale + mOriginY);
+        glm::vec2 size(dest.width() * mScale, dest.height() * mScale);
         glm::vec2 uv(u0, v0);
         glm::vec2 uvSize(u1 - u0, v1 - v0);
         auto const& texData = tex.mClientTexture.get();
@@ -412,8 +413,8 @@ bool NativeRenderer::drawVanillaTextureTiled(
             float const h = std::min(tile, area.y1 - y);
             for (float x = area.x0; x < area.x1; x += tile) {
                 float const w = std::min(tile, area.x1 - x);
-                glm::vec2 pos(x + mOriginX, y + mOriginY);
-                glm::vec2 size(w, h);
+                glm::vec2 pos(x * mScale + mOriginX, y * mScale + mOriginY);
+                glm::vec2 size(w * mScale, h * mScale);
                 glm::vec2 uv(0.0f, 0.0f);
                 glm::vec2 uvSize(w / tile, h / tile);
                 mCtx.drawImage(raw(texData->mClientTexture), pos, size, uv, uvSize, false);
@@ -439,8 +440,8 @@ bool NativeRenderer::drawRawFileTexture(
         if (!isTextureReady(tex)) return false;
 
         flush();
-        glm::vec2 pos(dest.x0 + mOriginX, dest.y0 + mOriginY);
-        glm::vec2 size(dest.width(), dest.height());
+        glm::vec2 pos(dest.x0 * mScale + mOriginX, dest.y0 * mScale + mOriginY);
+        glm::vec2 size(dest.width() * mScale, dest.height() * mScale);
         glm::vec2 uv(0.0f, 0.0f);
         glm::vec2 uvSize(1.0f, 1.0f);
         auto const& texData = tex.mClientTexture.get();

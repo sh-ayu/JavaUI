@@ -38,6 +38,20 @@ std::string GameSettingItem::displayLabel() const {
     return trf("options.generic_value", {tr(label), value});
 }
 
+int frameRateToOption(float slider, std::vector<int> const& choices) noexcept {
+    if (slider >= 260.0f) return 0;
+    int const wanted = static_cast<int>(slider + 0.5f);
+    int       best   = 0;
+    for (int const choice : choices) {
+        if (choice > 0 && (best == 0 || std::abs(choice - wanted) < std::abs(best - wanted))) best = choice;
+    }
+    return best > 0 ? best : wanted;
+}
+
+float frameRateFromOption(int value) noexcept {
+    return value <= 0 ? 260.0f : std::clamp(static_cast<float>(value), 30.0f, 260.0f);
+}
+
 std::vector<GameSettingItem> buildDefaultSettingsList() {
     std::vector<GameSettingItem> list;
 
@@ -78,6 +92,7 @@ std::vector<GameSettingItem> buildDefaultSettingsList() {
 
     // Video Settings (Java Edition options naming)
     addSlider("fov", "Video", "options.fov", 70.0f, 30.0f, 110.0f, 1.0f, "");
+    addCycle("graphics_mode", "Video", "graphics.mode", 0, {"graphics.simple", "graphics.fancy", "graphics.advanced"});
     addSlider("render_distance", "Video", "options.renderDistance", 12.0f, 5.0f, 48.0f, 1.0f, "options.chunks");
     addSlider("max_fps", "Video", "options.framerateLimit", 260.0f, 30.0f, 260.0f, 10.0f, "options.framerate");
     addSlider("gamma", "Video", "options.gamma", 0.5f, 0.0f, 1.0f, 0.05f, "%");
@@ -99,6 +114,7 @@ std::vector<GameSettingItem> buildDefaultSettingsList() {
     addToggle("auto_jump", "Controls", "options.autoJump", false);
 
     // JavaUI module toggles
+    addSlider("javaui_scale", "JavaUI", "javaui.setting.scale", 1.0f, 0.5f, 1.5f, 0.1f, "%");
     addToggle("javaui_menu", "JavaUI", "javaui.setting.menu", true);
     addToggle("javaui_hud", "JavaUI", "javaui.setting.hud", true);
     addToggle("javaui_tab", "JavaUI", "javaui.setting.tab", true);
