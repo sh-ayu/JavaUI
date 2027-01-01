@@ -3,6 +3,7 @@
 #include "core/DisconnectInfo.h"
 #include "core/JavaUIConfig.h"
 #include "core/RakNetPinger.h"
+#include "core/TransitionCover.h"
 #include "mod/HudCollector.h"
 #include "ui/MenuRouter.h"
 
@@ -114,6 +115,8 @@ private:
         ui::VanillaSettingsPage settingsPage = ui::VanillaSettingsPage::Default; // OpenVanillaSettings
         std::vector<PackInfo> packs;
         PriorityProfiles profiles;
+        bool openPauseMenu = false; // OpenVanillaUi from the in-game menu: Bedrock's pause menu is not open yet
+        bool waited = false; // a start that already waited for a teardown: do it now or refuse it
     };
 
     struct PendingReconnect {
@@ -236,6 +239,8 @@ private:
     std::array<bool, 8>               mConsumedMouseButtons{};
     bool                              mTemporaryVanillaReturn{false};
     bool                              mSawNonStartSinceTempBypass{false};
+    bool                              mSawPauseSinceTempBypass{false};
+    double                            mOpenPauseMenuAtSec{0.0}; // client update only
     // Bedrock's settings opened from JavaUI: 1 opened, 2 their route is current, 3 left again.
     std::atomic<int>                  mSettingsHandoff{0};
     bool                              mResumePending{false};
@@ -320,8 +325,7 @@ private:
     bool                              mRoutePushHook{false};   // enable / disable only
     bool                              mRouteGoBackHook{false};
     bool                              mRouteTraceHook{false};
-    double                            mPauseBelowSinceSec{-1.0e9}; // Bedrock's pause screen draws without being the top scene
-    double                            mPauseBelowLastSec{-1.0e9};
+    TransitionCover                   mPauseBelowCover; // Bedrock's pause screen draws without being the top scene
     std::atomic<bool>                 mOreUIHookInstalled{false};
     std::atomic<bool>                 mRouteHooksInstalled{false};
     std::atomic<bool>                 mRouteBlockingReady{false}; // _pushRoute and goBack hooks both installed

@@ -880,9 +880,10 @@ bool PackPriorityMod::enable() {
             wantServerUi = wantHooks;
             wantRenderDiag = wantHooks && mPlan->cfg.hotReload.diagComposeTrace;
             if (wantHooks && !mHooksInstalled) {
-                if (PpoComposeHook::hook() != 0) return false;
+                if (!mComposeInstalled && PpoComposeHook::hook() != 0) throw std::runtime_error("PpoComposeHook install failed");
                 mComposeInstalled = true;
-                if (PpoPacksInfoHook::hook() != 0) return false;
+                if (!mPacksInfoInstalled && PpoPacksInfoHook::hook() != 0) throw std::runtime_error("PpoPacksInfoHook install failed");
+                mPacksInfoInstalled = true;
                 mHooksInstalled = true;
                 mSelf->getLogger().info("hooks installed (composeFullStack, ResourcePacksInfo)");
             } else if (!wantHooks) {
@@ -1084,7 +1085,6 @@ bool PackPriorityMod::disable() {
     {
         std::unique_lock<std::mutex> lock(mMutex);
         try {
-            bool const info = mHooksInstalled;
             mHooksInstalled = false;
             lock.unlock();
             // JavaUI: a hook counts as gone only when it really was removed.
@@ -1098,8 +1098,7 @@ bool PackPriorityMod::disable() {
                 if (ok) installed = false;
                 else hooksLeft = true;
             };
-            bool packsInfo = info;
-            remove(packsInfo, [] { return PpoPacksInfoHook::unhook(); });
+            remove(mPacksInfoInstalled, [] { return PpoPacksInfoHook::unhook(); });
             remove(mStartupInstalled, [] { return PpoStartupStackHook::unhook(); });
             remove(mComposeInstalled, [] { return PpoComposeHook::unhook(); });
             remove(mNotifyHookInstalled, [] { return PpoActiveNotifyHook::unhook(); });
@@ -1552,7 +1551,7 @@ void PackPriorityMod::filterStartupStack(ResourcePackStack& stack, ::IResourcePa
         for (auto const& e : others) add(e);
         mSelf->getLogger().info("startup packs: {} enabled, {} disabled, {} from other mods", kept, managed.size() - kept, others.size());
     } catch (std::exception const& e) {
-        mSelf->getLogger().warn("startup packs: could not filter: {}", e.what());
+        try { mSelf->getLogger().warn("startup packs: could not filter: {}", e.what()); } catch (...) {}
     } catch (...) {
     }
 }

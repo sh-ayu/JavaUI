@@ -154,15 +154,6 @@ LL_TYPE_INSTANCE_HOOK(
     ContainerBridge::instance().onTextEditFocus(this, focused);
 }
 
-bool isSameItemForBulkMove(ItemStackBase const& a, ItemStackBase const& b) noexcept {
-    try {
-        if (a.isNull() || b.isNull()) return false;
-        return a.getRawNameId() == b.getRawNameId() && a.getDamageValue() == b.getDamageValue();
-    } catch (...) {
-        return false;
-    }
-}
-
 } // namespace
 
 ContainerBridge& ContainerBridge::instance() noexcept {
@@ -255,19 +246,21 @@ bool ContainerBridge::install(ContainerModuleConfig const& cfg) noexcept {
     }
     refreshKeybinds();
     mShutdown.store(false, std::memory_order_release);
-    if (mHooksInstalled.load(std::memory_order_acquire)) return true;
 
-    bool ok = true;
-    try {
-        ok = (JavaUIContainerOpenHook::hook() == 0) && ok;
-        ok = (JavaUIContainerLeaveHook::hook() == 0) && ok;
-        ok = (JavaUIContainerTickHook::hook() == 0) && ok;
-        ok = (JavaUIContainerHoverHook::hook() == 0) && ok;
-        ok = (JavaUIContainerUnhoverHook::hook() == 0) && ok;
-    } catch (...) {
-        ok = false;
-    }
-    mHooksInstalled.store(ok, std::memory_order_release);
+    bool ok  = true;
+    auto add = [&ok](bool& installed, auto hook) {
+        if (installed) return;
+        try {
+            installed = hook() == 0;
+        } catch (...) {
+        }
+        ok = ok && installed;
+    };
+    add(mHookInstalled[0], [] { return JavaUIContainerOpenHook::hook(); });
+    add(mHookInstalled[1], [] { return JavaUIContainerLeaveHook::hook(); });
+    add(mHookInstalled[2], [] { return JavaUIContainerTickHook::hook(); });
+    add(mHookInstalled[3], [] { return JavaUIContainerHoverHook::hook(); });
+    add(mHookInstalled[4], [] { return JavaUIContainerUnhoverHook::hook(); });
     // Optional: without it, typing digits in a text box while hovering a slot still triggers shortcuts, but the
     // collection filter keeps that from reaching unsafe Bedrock calls.
     if (!mFocusHookInstalled.load(std::memory_order_acquire)) {
@@ -277,10 +270,11 @@ bool ContainerBridge::install(ContainerModuleConfig const& cfg) noexcept {
             mFocusHookInstalled.store(false, std::memory_order_release);
         }
     }
+    if (!ok) uninstall(); // half a set is of no use
     return ok;
 }
 
-void ContainerBridge::uninstall() noexcept {
+bool ContainerBridge::uninstall() noexcept {
     mShutdown.store(true, std::memory_order_release);
     {
         std::lock_guard lock(mMutex);
@@ -297,22 +291,24 @@ void ContainerBridge::uninstall() noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    if (mFocusHookInstalled.exchange(false, std::memory_order_acq_rel)) {
+    // A hook counts as gone only when it really was removed.
+    bool ok     = true;
+    auto remove = [&ok](bool installed, auto unhook) {
+        if (!installed) return false;
         try {
-            JavaUITextEditFocusHook::unhook();
+            if (unhook()) return false;
         } catch (...) {
         }
-    }
-    if (mHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
-        try {
-            JavaUIContainerUnhoverHook::unhook();
-            JavaUIContainerHoverHook::unhook();
-            JavaUIContainerTickHook::unhook();
-            JavaUIContainerLeaveHook::unhook();
-            JavaUIContainerOpenHook::unhook();
-        } catch (...) {
-        }
-    }
+        ok = false;
+        return true;
+    };
+    mFocusHookInstalled.store(remove(mFocusHookInstalled, [] { return JavaUITextEditFocusHook::unhook(); }));
+    mHookInstalled[4] = remove(mHookInstalled[4], [] { return JavaUIContainerUnhoverHook::unhook(); });
+    mHookInstalled[3] = remove(mHookInstalled[3], [] { return JavaUIContainerHoverHook::unhook(); });
+    mHookInstalled[2] = remove(mHookInstalled[2], [] { return JavaUIContainerTickHook::unhook(); });
+    mHookInstalled[1] = remove(mHookInstalled[1], [] { return JavaUIContainerLeaveHook::unhook(); });
+    mHookInstalled[0] = remove(mHookInstalled[0], [] { return JavaUIContainerOpenHook::unhook(); });
+    return ok;
 }
 
 void ContainerBridge::updateConfig(ContainerModuleConfig const& cfg) noexcept {
@@ -582,8 +578,8 @@ void ContainerBridge::executeActionOnController(
             // Move all matching items within the same container collection via official auto-place.
             auto const& targetItem = ctrl._getItemStack(act.targetSlot.collection, act.targetSlot.index);
             if (targetItem.isNull() || targetItem.mCount == 0) return;
-            std::string const rawId  = targetItem.getRawNameId();
-            short const       dmgVal = targetItem.getDamageValue();
+            // A copy: the slot is emptied on the way. Java compares the components as well (enchantments, name).
+            ItemStack const want = targetItem;
 
             auto const& containers = llcompat::raw(mgr->mContainers);
             auto        it         = containers.find(act.targetSlot.collection);
@@ -593,7 +589,8 @@ void ContainerBridge::executeActionOnController(
             int const size = model->getContainerSize();
             for (int i = 0; i < size; ++i) {
                 auto const& cur = ctrl._getItemStack(act.targetSlot.collection, i);
-                if (!cur.isNull() && cur.mCount > 0 && cur.getRawNameId() == rawId && cur.getDamageValue() == dmgVal) {
+                if (!cur.isNull() && cur.mCount > 0 && cur.getRawNameId() == want.getRawNameId()
+                    && cur.getDamageValue() == want.getDamageValue() && cur.hasSameUserData(want)) {
                     ctrl._handleAutoPlace(static_cast<int>(cur.mCount), act.targetSlot.collection, i);
                 }
             }

@@ -33,7 +33,7 @@ Open JavaUI Settings in game or edit `mods/JavaUI/config/config.json` while Mine
 | Menus | Modern (1.20.5+). Classic is temporarily unavailable. Saved preferences are preserved. |
 | World creation | Seed, difficulty, superflat layers, game rules and behavior packs |
 | Multiplayer | Server browser, latency, connection and disconnect screens. Hold Tab for the player list |
-| HUD | Boss bar, effects, scoreboard and offhand enabled. Hotbar, vitals, XP and held item name replacements start disabled |
+| HUD | Effects, scoreboard and offhand enabled. Hotbar, vitals, XP and held item name replacements start disabled |
 | Inventory | Hover a slot and press a hotbar key to swap, F for offhand, or double-click to collect matching items |
 | Video settings | Graphics mode (Fast, Fancy, Vibrant Visuals), frame rate limit and more |
 | Resource packs | Reorder and search. Changes apply with Done on the title screen; in a world, use the [bundled PPO](#resource-pack-priority-ppo) |

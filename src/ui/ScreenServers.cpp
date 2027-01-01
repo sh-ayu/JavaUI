@@ -41,6 +41,7 @@ bool MenuRouter::submitServerForm(bool isDirectConnect) {
     std::string const name = mFormName.empty() ? std::string(tr("selectServer.defaultName")) : mFormName;
     if (mEditServerIdx >= 0 && mEditServerIdx < static_cast<int>(mConfig.servers.size())) {
         auto& sv = mConfig.servers[static_cast<size_t>(mEditServerIdx)];
+        if (sv.host != host || sv.port != port) mConfig.rememberRemovedServer(sv);
         sv.name  = name;
         sv.host  = host;
         sv.port  = port;
@@ -66,6 +67,10 @@ void MenuRouter::renderServers(
     LiveMenuContext const& ctx,
     double                 nowSec
 ) {
+    if (mServerDeleteConfirm) {
+        renderServerDeleteConfirm(r, w, h, ptr);
+        return;
+    }
     float const listTop = kListTop;
     float const listBot = std::max(listTop + 40.0f, h - kListBottomInset);
     float const cx      = std::floor(w * 0.5f);
@@ -208,11 +213,7 @@ void MenuRouter::renderServers(
         ptr,
         [this]() {
             if (mSelectedServerIdx >= 0 && mSelectedServerIdx < static_cast<int>(mConfig.servers.size())) {
-                mConfig.servers.erase(mConfig.servers.begin() + mSelectedServerIdx);
-                if (mSelectedServerIdx >= static_cast<int>(mConfig.servers.size())) {
-                    mSelectedServerIdx = static_cast<int>(mConfig.servers.size()) - 1;
-                }
-                if (mCallbacks.onConfigChanged) mCallbacks.onConfigChanged();
+                mServerDeleteConfirm = mConfig.servers[static_cast<size_t>(mSelectedServerIdx)];
             }
         },
         hasSel
@@ -223,6 +224,27 @@ void MenuRouter::renderServers(
     addButton(r, Rect::xywh(cx + 80.0f, row2Y, 74.0f, 20.0f), tr("gui.back"), ptr, [this]() {
         openScreen(mReturnScreen);
     });
+}
+
+void MenuRouter::renderServerDeleteConfirm(IRenderer& r, float w, float h, PointerInput ptr) {
+    renderDeleteConfirm(
+        r, w, h, ptr, "selectServer", mServerDeleteConfirm->name,
+        [this]() {
+            if (!mServerDeleteConfirm) return; // a second click before the next frame
+            SavedServer const target = *mServerDeleteConfirm;
+            int const         idx    = mSelectedServerIdx;
+            mServerDeleteConfirm.reset();
+            mSelectedServerIdx = -1;
+            if (idx < 0 || idx >= static_cast<int>(mConfig.servers.size())) return;
+            // Only the entry that was asked about, should the list have changed meanwhile.
+            auto const& sv = mConfig.servers[static_cast<size_t>(idx)];
+            if (sv.name != target.name || sv.host != target.host || sv.port != target.port) return;
+            mConfig.rememberRemovedServer(sv);
+            mConfig.servers.erase(mConfig.servers.begin() + idx);
+            if (mCallbacks.onConfigChanged) mCallbacks.onConfigChanged();
+        },
+        [this]() { mServerDeleteConfirm.reset(); }
+    );
 }
 
 void MenuRouter::renderServerSubForm(

@@ -4,6 +4,7 @@
 #include "core/JavaUIConfig.h"
 #include "core/TooltipModel.h"
 
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <mutex>
@@ -25,7 +26,7 @@ public:
 
     void setGameDataRoot(std::filesystem::path root) noexcept;
     bool install(ContainerModuleConfig const& cfg) noexcept;
-    void uninstall() noexcept;
+    bool uninstall() noexcept; // false: a hook could not be removed
     void updateConfig(ContainerModuleConfig const& cfg) noexcept;
     void onExitLevel() noexcept;
 
@@ -54,7 +55,7 @@ private:
     void executeActionOnController(ContainerScreenController& ctrl, InventoryShortcutAction const& act) noexcept;
     void refreshHoveredTooltip(ContainerScreenController& ctrl) noexcept;
 
-    std::atomic<bool>       mHooksInstalled{false};
+    std::array<bool, 5>     mHookInstalled{}; // enable / disable only
     std::atomic<bool>       mFocusHookInstalled{false};
     std::atomic<bool>       mShutdown{false};
     std::atomic<int>        mInFlight{0};

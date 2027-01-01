@@ -517,6 +517,7 @@ private:
     std::shared_ptr<PlanSnapshot> mPlan;
     bool                          mStartupInstalled = false; // JavaUI: installed by load(), before the packs are set up
     bool                          mComposeInstalled = false;
+    bool                          mPacksInfoInstalled = false;
     bool                          mHooksInstalled      = false;
     bool                          mNotifyHookInstalled = false;
     bool                          mFinishHookInstalled = false;

@@ -8,6 +8,7 @@ namespace javaui::mod::priority {
 namespace {
 std::filesystem::path folder;
 bool loaded = false;
+ll::mod::NativeMod* self = nullptr;
 std::atomic<bool> running{false};
 bool standalone() { return GetModuleHandleW(L"PackPriorityOverride.dll") != nullptr; }
 }
@@ -35,35 +36,36 @@ bool save(PriorityProfiles const& profiles) noexcept {
         std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
         file << *merged;
         file.close();
-        if (!file || contents(path) != profiles.baseline || !ReplaceFileW(path.c_str(), tmp.c_str(), nullptr, 0, nullptr, nullptr)) {
+        if (!file || contents(path) != profiles.baseline || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             std::filesystem::remove(tmp);
             return false;
         }
         return true;
     } catch (...) { return false; }
 }
-bool load(ll::mod::NativeMod& self, bool requested) {
-    folder = self.getModDir().parent_path() / "PackPriorityOverride";
+bool load(ll::mod::NativeMod& mod, bool requested) {
+    self = &mod;
+    folder = mod.getModDir().parent_path() / "PackPriorityOverride";
     std::error_code ec;
     // LL may load the standalone DLL later in the same load pass.
     if (!requested || standalone() || std::filesystem::exists(folder / "manifest.json", ec) || ec) {
         // The staged copies of an earlier run lie in our own resource_packs, where LeviLamina would activate them all.
         // Only folders listed in PPO's state file are removed; the packs in PackPriorityOverride/packs stay.
-        auto const staged = self.getModDir() / "resource_packs";
+        auto const staged = mod.getModDir() / "resource_packs";
         if (std::filesystem::exists(staged / ppo::kManagedFileName, ec)) {
             ppo::ImportOptions cleanup;
             cleanup.srcDir   = folder / "packs";
             cleanup.stageDir = staged;
             cleanup.enabled  = false;
-            for (auto const& w : ppo::importPacks(cleanup).warnings) self.getLogger().warn("PPO: {}", w);
+            for (auto const& w : ppo::importPacks(cleanup).warnings) mod.getLogger().warn("PPO: {}", w);
         }
         return true;
     }
     auto& p = ppo::PackPriorityMod::getInstance();
-    p.setSelf(&self);
+    p.setSelf(&mod);
     p.setSelfWeak(ll::mod::NativeMod::current());
-    loaded = p.load();
-    return loaded;
+    loaded = p.load(); // logs its own error; JavaUI's menus work without it
+    return true;
 }
 void tick() noexcept {
     if (running) ppo::PackPriorityMod::getInstance().pumpFrame();
@@ -77,8 +79,11 @@ bool enable() {
     if (!loaded || standalone()) return true;
     auto& p = ppo::PackPriorityMod::getInstance();
     running = p.enable();
-    if (!running) p.disable();
-    return running;
+    if (!running) {
+        self->getLogger().error("PPO could not be enabled; JavaUI goes on without it");
+        return p.disable(); // hooks that could not be removed again are a real failure
+    }
+    return true;
 }
 bool disable() {
     if (!running) return true;

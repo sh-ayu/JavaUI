@@ -79,7 +79,7 @@ struct LiveMenuContext {
     std::string        disconnectBody;
     bool               deathHardcore   = false;
     double             deathElapsedSec = 0.0; // time since the death screen opened (Java: buttons after 1s)
-    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.1.0)";
+    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.1.1)";
     // Bedrock's own square 24x24 settings icons from its installed new UI (data/gui/dist/hbui/assets), as UTF-8
     // file paths; empty when not found (JavaUI's pixel drawings are used then).
     std::string        languageIconPath;
@@ -143,7 +143,11 @@ public:
     MenuRouter(JavaUIConfig& config, RakNetPinger& pinger, MenuCallbacks callbacks);
 
     MenuScreenId currentScreen() const noexcept { return mScreen; }
-    void showCreateBusy(double nowSec) noexcept { mCreateBusyUntil = nowSec + 3.0; }
+    void showCreateBusy(double nowSec) noexcept {
+        mCreateBusyUntil = nowSec + 3.0;
+        mCreateSentUntil = 0.0; // refused: may be tried again
+        if (mScreen == MenuScreenId::Loading) mScreen = MenuScreenId::CreateWorld;
+    }
     bool         isOpen() const noexcept { return mScreen != MenuScreenId::None; }
     bool         isVanillaBypass() const noexcept { return mVanillaBypass; }
 
@@ -259,7 +263,19 @@ private:
 
     // Java SelectWorldScreen delete ConfirmScreen over the world list (the world it asks about).
     std::optional<LocalWorldEntry> mWorldDeleteConfirm;
+    std::optional<SavedServer>     mServerDeleteConfirm; // Java ConfirmScreen over the server list
     void renderWorldDeleteConfirm(IRenderer& r, float w, float h, PointerInput ptr);
+    void renderServerDeleteConfirm(IRenderer& r, float w, float h, PointerInput ptr);
+    void renderDeleteConfirm(
+        IRenderer&            r,
+        float                 w,
+        float                 h,
+        PointerInput          ptr,
+        std::string_view      keyPrefix,
+        std::string const&    name,
+        std::function<void()> onDelete,
+        std::function<void()> onCancel
+    );
 
     // Worlds state
     std::vector<LocalWorldEntry> mWorlds;
@@ -287,6 +303,7 @@ private:
 
     // Create New World state (tab 0 Game, 1 World, 2 More)
     double                       mCreateBusyUntil = 0.0;
+    double                       mCreateSentUntil = 0.0; // one request per press, however fast the clicks come
     int                          mCreateTab = 0;
     NewWorldOptions              mNewWorld;
 

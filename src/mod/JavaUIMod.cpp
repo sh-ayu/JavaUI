@@ -1,5 +1,6 @@
 #include "mod/JavaUIMod.h"
 #include "core/JoinDialogs.h"
+#include "core/HudControlCache.h"
 #include "core/Lang.h"
 
 #include "mod/ContainerBridge.h"
@@ -15,6 +16,7 @@
 #include "mod/LLCompat.h"
 
 #include <algorithm>
+#include <utility>
 #include <chrono>
 #include <fstream>
 #include <cmath>
@@ -64,6 +66,7 @@
 #include <mc/client/gui/screens/AbstractScene.h>
 #include <mc/client/gui/screens/ScreenView.h>
 #include <mc/client/gui/screens/controllers/HudScreenController.h>
+#include <mc/client/gui/SceneStackNavigation.h>
 #include <mc/client/gui/screens/interfaces/ISceneStack.h>
 #include <mc/client/gui/controls/renderers/HoverTextRenderer.h>
 #include <mc/client/renderer/screen/MinecraftUIRenderContext.h>
@@ -456,6 +459,7 @@ struct EffectiveScreenState {
     std::string effectiveScreen;
     bool        hasStartScene{false};
     bool        hasPauseScene{false};
+    bool        hasChatScene{false}; // drawn over the HUD; the HUD stays the effective screen
     bool        hasDisconnectScene{false};
     bool        hasHudScene{false};
     bool        hasProgressScene{false};
@@ -490,6 +494,7 @@ EffectiveScreenState resolveEffectiveScreenState(ClientInstance& client, std::st
                     if (isStart) out.hasStartScene = true;
                     if (isPause) out.hasPauseScene = true;
                     if (isHud) out.hasHudScene = true;
+                    if (name == "chat_screen") out.hasChatScene = true;
                     if (isProg) out.hasProgressScene = true;
                     if (isDisc) out.hasDisconnectScene = true;
 
@@ -617,20 +622,6 @@ bool computeHudActive(ClientInstance& client, EffectiveScreenState const& state)
     }
 }
 
-void setControlHiddenInTree(ScreenView& view, char const* controlName, bool hide) noexcept {
-    try {
-        auto const& tree = static_cast<std::unique_ptr<VisualTree> const&>(view.mVisualTree);
-        if (!tree) return;
-        auto ctrl = tree->getControlByName(controlName, true);
-        if (!ctrl) return;
-        ::ui::VisibilityFlag const target = hide ? ::ui::VisibilityFlag::None : ::ui::VisibilityFlag::All;
-        if (ctrl->mVisible != target) {
-            ctrl->mVisible = target;
-        }
-    } catch (...) {
-    }
-}
-
 // Hides / shows a whole screen view's drawing while keeping its ScreenView::render (and logic) running.
 void setRootHidden(ScreenView& view, bool hide) noexcept {
     try {
@@ -649,9 +640,11 @@ struct ControlAccess {
     static std::vector<std::shared_ptr<UIControl>> const& children(UIControl const& c) {
         return raw(c.mChildren);
     }
+    static auto parent(UIControl const& c) { return raw(c.mParent).lock(); }
     static bool isVisible(UIControl const& c) { return c.mVisible == ::ui::VisibilityFlag::All; }
     static void setVisible(UIControl& c, bool on) {
-        c.mVisible = on ? ::ui::VisibilityFlag::All : ::ui::VisibilityFlag::None;
+        auto const target = on ? ::ui::VisibilityFlag::All : ::ui::VisibilityFlag::None;
+        if (c.mVisible != target) c.mVisible = target;
     }
 };
 ProgressPanelHider<UIControl, ControlAccess> progressHider; // render thread only
@@ -1153,20 +1146,23 @@ bool JavaUIMod::joinTeardownBusy(ClientInstance& client, double nowSec) noexcept
 }
 
 void JavaUIMod::tickDeferredStart(ClientInstance& client, double nowSec) noexcept {
+    bool launch = false;
     {
         std::lock_guard lock(mMutex);
         if (!mDeferredStart) return;
+        launch = mDeferredStart->kind == PendingActionKind::LaunchWorld;
         if (mRouter) mRouter->beginLaunchTransition(nowSec, 3.0); // the Java loading screen stays up while it waits
     }
     bool const overdue = nowSec - mDeferredStartSinceSec > 12.0;
-    if (!overdue && (joinTeardownBusy(client, nowSec) || !isStartScreenName(resolveEffectiveScreenState(client).effectiveScreen))) return;
+    if (!overdue && (joinTeardownBusy(client, nowSec) || (launch && !client.getMinecraftGame().canStartLocalServer()) || !isStartScreenName(resolveEffectiveScreenState(client).effectiveScreen))) return;
     std::optional<PendingAction> act;
     {
         std::lock_guard lock(mMutex);
         act.swap(mDeferredStart);
         mCancelJoinUntilSec = 0.0;
     }
-    mJoinCleanupPending.store(false, std::memory_order_release);
+    // When overdue, a cleanup still pending stays so: without it Bedrock would refuse every later start.
+    if (act) act->waited = true;
     mLateWaitUntilSec.store(0.0, std::memory_order_release);
     mLateTeardownUntilSec.store(0.0, std::memory_order_release);
     if (mMod) mMod->getLogger().info("JavaUI: starting what was chosen during the join teardown ({:.1f}s)", nowSec - mDeferredStartSinceSec);
@@ -1399,9 +1395,7 @@ bool JavaUIMod::shouldShowVanillaEffects() const noexcept {
 }
 
 bool JavaUIMod::shouldShowVanillaBossbar() const noexcept {
-    if (mShutdown.load(std::memory_order_acquire)) return true;
-    std::lock_guard lock(mMutex);
-    return !(mConfig.enabled && mConfig.hud.enabled && mConfig.hud.javaBossBar);
+    return true; // JavaUI has no source for boss data yet, so hiding Bedrock's bar would leave none at all
 }
 
 bool JavaUIMod::shouldShowVanillaScoreboard() const noexcept {
@@ -1423,7 +1417,7 @@ void JavaUIMod::importExternalServersIfNeeded() {
 
     bool added = false;
     for (auto const& sv : parsed) {
-        bool exists = false;
+        bool exists = mConfig.isServerRemoved(sv);
         for (auto const& cur : mConfig.servers) {
             if (cur.host == sv.host && cur.port == sv.port) {
                 exists = true;
@@ -1792,12 +1786,12 @@ void JavaUIMod::syncRouterState(
                 mServerJoinAttempt->lastJoinScreenSec = nowSec;
                 // Bedrock's own screen is up, with its Cancel button: the packs may download for as long as they need.
                 if (mBedrockProgress) mServerJoinAttempt->startedAtSec = nowSec;
-            } else if (!inWorld && mServerJoinAttempt.has_value() && mRouter && mConfig.menu.replaceDisconnect
+            } else if (!inWorld && mServerJoinAttempt.has_value() && !mPendingReconnect && mRouter && mConfig.menu.replaceDisconnect
                        && isProgressScreenName(es.effectiveScreen) && nowSec - mLastJoinScreenSeenSec < 5.0) {
                 // Only the "saving" screen gets here (see onJoinScreen): Bedrock is tearing the join down, and an
                 // exit event would have cleared the attempt already.
                 failJoinWithoutEventLocked(nowSec);
-            } else if (!inWorld && mServerJoinAttempt.has_value()) {
+            } else if (!inWorld && mServerJoinAttempt.has_value() && !mPendingReconnect) { // else: still leaving the old world
                 // A join that never reached the world must not pin Bedrock's "Saving world" screen.
                 // start_screen is tolerated for a short hold after the last join-screen frame (pack download
                 // hand-off, handled by the Title branch below); past that, Bedrock really fell back to title.
@@ -2036,6 +2030,19 @@ void JavaUIMod::syncRouterState(
                 }
             }
 
+            // Bedrock's own pause menu was opened from Java's: Java takes over again once it is closed.
+            if (mRouter->isVanillaBypass() && mTemporaryVanillaReturn && inWorld
+                && mSettingsHandoff.load(std::memory_order_acquire) == 0) {
+                if (es.effectiveScreen == "pause_screen") {
+                    mSawPauseSinceTempBypass = true;
+                } else if (es.effectiveScreen == "hud_screen" && mSawPauseSinceTempBypass) {
+                    mTemporaryVanillaReturn     = false;
+                    mSawNonStartSinceTempBypass = false;
+                    mSawPauseSinceTempBypass    = false;
+                    mRouter->setVanillaBypass(false);
+                }
+            }
+
             if (mRouter->isVanillaBypass()) {
                 mOverlayOpen.store(false, std::memory_order_release);
                 return;
@@ -2108,7 +2115,9 @@ void JavaUIMod::syncRouterState(
 
             // Force-close pause overlay if a blocking modal (death, bed, server form, container) appeared over HUD.
             // Keep progress/loading screens out of this guard so AfterUIRenderEvent can draw Java LevelLoadingScreen!
-            if (es.hasBlockingModal
+            // The pause screen on top of a bed or server form is still the pause screen.
+            bool const pauseOverModal = es.effectiveScreen == "pause_screen" && mConfig.menu.replacePauseScreen && !es.isDeath;
+            if ((es.hasBlockingModal && !pauseOverModal)
                 || (!isSuppressibleMenuScreen(es.effectiveScreen) && !isProgressScreenName(es.effectiveScreen)
                     && es.effectiveScreen != "hud_screen")) {
                 if (nowSec < mReturnToTitleAfterExitUntilSec
@@ -2551,7 +2560,7 @@ void JavaUIMod::tickReconnectMachine(ClientInstance& client, double nowSec) noex
     {
         std::lock_guard lock(mMutex);
         if (!mPendingReconnect.has_value()) return;
-        if ((nowSec - mPendingReconnect->requestedAtSec) > 15.0) {
+        if ((nowSec - mPendingReconnect->requestedAtSec) > 60.0) { // saving the old world may be slow
             mPendingReconnect.reset();
             return;
         }
@@ -2611,6 +2620,22 @@ void JavaUIMod::onClientUpdate(ClientInstance& client) noexcept {
         enqueueAction(PendingAction{PendingActionKind::CancelJoin});
     }
     processPendingActions(client);
+    if (mOpenPauseMenuAtSec > 0.0 && steadyNowSec() >= mOpenPauseMenuAtSec) {
+        mOpenPauseMenuAtSec           = 0.0;
+        EffectiveScreenState const es = resolveEffectiveScreenState(client);
+        bool                       wanted = false;
+        {
+            std::lock_guard lock(mMutex);
+            wanted = mRouter && mRouter->isVanillaBypass() && mTemporaryVanillaReturn;
+        }
+        if (wanted && es.effectiveScreen == "hud_screen" && !es.hasPauseScene && !es.hasBlockingModal) {
+            try {
+                SceneStackNavigation::openPauseMenu(client.getMinecraftGame());
+                if (mMod) mMod->getLogger().info("JavaUI: opened Bedrock's pause menu");
+            } catch (...) {
+            }
+        }
+    }
     tickPackRestore(client, nowSec);
     if (mDeferredGlobalStack && mMod && !client.hasLevel() && !client.isPlaying() && !client.getLocalPlayer()
         && !client.isLeavingGame() && client.isLeaveGameDone() && !client.getMinecraftGame().isInGame()
@@ -2849,7 +2874,11 @@ void JavaUIMod::createWorld(ClientInstance& client, NewWorldOptions const& opts,
             if (mMod) mMod->getLogger().warn("JavaUI: creation blocked: inGame={} starting={} leaveDone={}",
                                               game.isInGame(), game.isStartingGame(), client.isLeaveGameDone());
             std::lock_guard lock(mMutex);
-            if (mRouter) mRouter->showCreateBusy(nowSec);
+            if (mRouter) {
+                if (mRouter->currentScreen() == ui::MenuScreenId::Loading) mRouter->clearLaunchTransition();
+                mRouter->showCreateBusy(nowSec); // also comes back from the loading screen, with the options kept
+                mOverlayOpen.store(mRouter->isOpen(), std::memory_order_release);
+            }
             return;
         }
         std::random_device rd;
@@ -3071,10 +3100,16 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
     }
     double const nowSec = steadyNowSec();
 
+    bool startSeen = false;
     for (auto const& act : actions) {
         try {
-            if ((act.kind == PendingActionKind::LaunchWorld || act.kind == PendingActionKind::ConnectServer
-                 || act.kind == PendingActionKind::CreateWorld) && joinTeardownBusy(client, nowSec)) {
+            bool const isStart = act.kind == PendingActionKind::LaunchWorld || act.kind == PendingActionKind::ConnectServer
+                              || act.kind == PendingActionKind::CreateWorld;
+            // Fast clicks queue several before the loading screen opens: only the first one counts.
+            if (isStart && std::exchange(startSeen, true)) continue;
+            if (isStart && !act.waited
+                && (joinTeardownBusy(client, nowSec)
+                    || (act.kind == PendingActionKind::LaunchWorld && !client.getMinecraftGame().canStartLocalServer()))) {
                 std::lock_guard lock(mMutex);
                 mDeferredStart         = act;
                 mDeferredStartSinceSec = nowSec;
@@ -3112,6 +3147,11 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                     beginLocalWorldLaunchLocked(act.world.name, nowSec);
                 } else {
                     if (mMod) mMod->getLogger().warn("JavaUI: unable to launch world right now");
+                    if (mRouter && mRouter->currentScreen() == ui::MenuScreenId::Loading) {
+                        mRouter->clearLaunchTransition();
+                        mRouter->openScreen(ui::MenuScreenId::Worlds);
+                        mOverlayOpen.store(true, std::memory_order_release);
+                    }
                 }
                 break;
             }
@@ -3249,11 +3289,20 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                         || mLastInGame.load(std::memory_order_relaxed)) {
                         mTemporaryVanillaReturn     = true;
                         mSawNonStartSinceTempBypass = false;
+                        mSawPauseSinceTempBypass    = false;
                         mSettingsHandoff.store(act.kind == PendingActionKind::OpenVanillaSettings ? 1 : 0, std::memory_order_release);
                     }
                 }
                 mOverlayOpen.store(false, std::memory_order_release);
-                if (act.kind == PendingActionKind::OpenVanillaCreateWorld) {
+                if (act.kind == PendingActionKind::OpenVanillaUi && act.openPauseMenu) {
+                    // Java's pause menu opened with Esc is drawn over the HUD: Bedrock's own is not open yet.
+                    EffectiveScreenState const es = resolveEffectiveScreenState(client);
+                    // Opened in this same update, it takes no input at all: the game first has to be back in play.
+                    if (es.effectiveScreen == "hud_screen" && !es.hasPauseScene && !es.hasBlockingModal) {
+                        try { client.grabMouse(); } catch (...) {}
+                        mOpenPauseMenuAtSec = nowSec + 0.1;
+                    }
+                } else if (act.kind == PendingActionKind::OpenVanillaCreateWorld) {
                     // Open Bedrock's own Create New World screen directly (the route its Play screen pushes)
                     // instead of leaving the user on Bedrock's title screen. On failure that title stays.
                     bool pushed = false;
@@ -3577,7 +3626,9 @@ void JavaUIMod::processPendingActions(ClientInstance& client) noexcept {
                 // File I/O strictly outside mMutex
                 snapshot.uiStyle = mStoredStyle;
                 snapshot.saveToFile(mConfigPath);
-                ContainerBridge::instance().updateConfig(snapshot.container);
+                auto containerCfg    = snapshot.container;
+                containerCfg.enabled = containerCfg.enabled && snapshot.enabled;
+                ContainerBridge::instance().updateConfig(containerCfg);
                 PackPinner::instance().setEnabled(snapshot.enabled && (snapshot.hud.enabled || snapshot.container.enabled));
                 break;
             }
@@ -3690,7 +3741,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
             enqueueAction(PendingAction{PendingActionKind::QuitGame});
         };
         cbs.onOpenVanillaUi = [this]() {
-            enqueueAction(PendingAction{PendingActionKind::OpenVanillaUi});
+            PendingAction act{PendingActionKind::OpenVanillaUi};
+            act.openPauseMenu = mLastInGame.load(std::memory_order_relaxed); // the pause menu's button; F9 only switches
+            enqueueAction(std::move(act));
         };
         cbs.onOpenVanillaCreateWorld = [this]() {
             enqueueAction(PendingAction{PendingActionKind::OpenVanillaCreateWorld});
@@ -3772,7 +3825,11 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
         initCfg.enabled && (initCfg.hud.enabled || initCfg.container.enabled)
     );
     ContainerBridge::instance().setGameDataRoot(mGameDataRoot);
-    ContainerBridge::instance().install(initCfg.container);
+    auto containerCfg    = initCfg.container;
+    containerCfg.enabled = containerCfg.enabled && initCfg.enabled;
+    if (!ContainerBridge::instance().install(containerCfg)) {
+        self.getLogger().warn("JavaUI: container hooks unavailable; inventory shortcuts and tooltips stay Bedrock's.");
+    }
 
     try {
         mClientUpdateInstalled = JavaUIClientUpdateHook::hook() == 0;
@@ -3787,12 +3844,12 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
         return false;
     }
     try {
-        mTooltipHookInstalled.store(JavaUIHoverTextHook::hook() == 0);
+        if (!mTooltipHookInstalled.load()) mTooltipHookInstalled.store(JavaUIHoverTextHook::hook() == 0);
     } catch (...) {
         mTooltipHookInstalled.store(false);
     }
     try {
-        mFontHookInstalled.store(JavaUIFontTypeHook::hook() == 0);
+        if (!mFontHookInstalled.load()) mFontHookInstalled.store(JavaUIFontTypeHook::hook() == 0);
     } catch (...) {
         mFontHookInstalled.store(false);
     }
@@ -3887,15 +3944,13 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         modEnabled = mConfig.enabled;
                         hudCfg     = mConfig.hud;
                     }
-                    bool const active = modEnabled && hudCfg.enabled;
-                    setControlHiddenInTree(ev.screenView(), "mob_effects_renderer", active && hudCfg.javaStatusEffects);
-                    setControlHiddenInTree(ev.screenView(), "sidebar", active && hudCfg.javaScoreboard);
-                    setControlHiddenInTree(ev.screenView(), "boss_health_panel", active && hudCfg.javaBossBar);
-                    setControlHiddenInTree(ev.screenView(), "heart_rend", active && hudCfg.javaStatusBars);
-                    setControlHiddenInTree(ev.screenView(), "armor_rend", active && hudCfg.javaStatusBars);
-                    setControlHiddenInTree(ev.screenView(), "hunger_rend", active && hudCfg.javaStatusBars);
-                    setControlHiddenInTree(ev.screenView(), "bubbles_rend_0", active && hudCfg.javaStatusBars);
-                    setControlHiddenInTree(ev.screenView(), "bubbles_rend_1", active && hudCfg.javaStatusBars);
+                    auto const& tree = raw(ev.screenView().mVisualTree);
+                    if (tree) {
+                        static thread_local HudControlCache<UIControl, ControlAccess> cache;
+                        cache.apply(raw(tree->mRootControl), modEnabled, hudCfg, [&](char const* name) {
+                            return tree->getControlByName(name, true);
+                        });
+                    }
                     return;
                 }
 
@@ -3969,7 +4024,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
 
                 // A JSON-UI Bedrock screen on top while a world is starting from JavaUI: draw the Java loading
                 // screen instead of it (OreUI screens cannot be covered this way).
+                // Not the pause screen: that one has its own Java screen below, also while a start is still settling.
                 if (!viewName.empty() && viewName == es.effectiveScreen && !isNonBlockingOverlayScreenName(viewName)
+                    && viewName != "pause_screen"
                     && !isStartScreenName(viewName) && viewName != "hud_screen") {
                     bool launching = false;
                     {
@@ -4051,19 +4108,28 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                         // The Java one replaces it as soon as it is. Bounded, so it can never stay invisible.
                         bool pauseTransition = false;
                         if (viewName == "pause_screen" && mConfig.menu.replacePauseScreen && !mTemporaryVanillaReturn) {
-                            if (nowSec - mPauseBelowLastSec > 0.25) mPauseBelowSinceSec = nowSec;
-                            mPauseBelowLastSec = nowSec;
-                            pauseTransition    = nowSec - mPauseBelowSinceSec < 1.0;
+                            bool const background = isAnotherProcessForeground();
+                            pauseTransition       = mPauseBelowCover.cover(nowSec, !background);
+                            if (mPauseBelowCover.justExpired() && mMod) {
+                                mMod->getLogger().info(
+                                    "JavaUI: Bedrock's pause screen stays below '{}' (closing={})", es.effectiveScreen, !es.hasPauseScene
+                                );
+                            }
                         }
                         bool const underProgress = isStartScreenName(viewName) && isProgressScreenName(es.effectiveScreen)
                                                 && mConfig.menu.replaceTitleScreen && mConfig.menu.replaceLoadingScreen
                                                 && !mTemporaryVanillaReturn && mRouter && mRouter->isOpen();
-                        if ((withinResume || withinExit || withinJoin || pauseTransition || underProgress) && isMenuTakeoverActiveLocked() && mRouter && !mRouter->isVanillaBypass()) {
-                            ev.cancel();
-                        }
+                        bool const leaveOut = (withinResume || withinExit || withinJoin || pauseTransition || underProgress)
+                                           && isMenuTakeoverActiveLocked() && mRouter && !mRouter->isVanillaBypass();
+                        // The pause screen is hidden, not cancelled: without its ScreenView::render its transition may
+                        // not go on, and then the rest of it shows once the limit is over (JavaPack log 2027-01-01).
+                        if (viewName == "pause_screen") setRootHidden(ev.screenView(), leaveOut);
+                        else if (leaveOut) ev.cancel();
                     }
                     return;
                 }
+
+                if (viewName == "pause_screen") setRootHidden(ev.screenView(), false); // on top now: Java's is drawn instead
 
                 ui::LiveMenuContext ctx;
                 syncRouterState(ci, ctx, nowSec, viewName);
@@ -4110,6 +4176,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
             try {
                 std::string const viewName = getViewScreenName(ev.screenView());
                 std::string const rootName = getViewRootName(ev.screenView());
+                // Hidden for the drawing only (BeforeUIRenderEvent). The view is kept for the next pause menu, and one that
+                // closed while hidden never finished opening again, without taking any input (JavaPack 2027-01-01).
+                if (viewName == "pause_screen") setRootHidden(ev.screenView(), false);
                 // Draw on the surviving view only while no normal menu or progress view owns this frame.
                 if (viewName == "toast_screen" && mOwnServerRoutes.load(std::memory_order_acquire)) {
                     double const now = steadyNowSec();
@@ -4244,7 +4313,12 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                                       && (cfgCopy.tab.holdMode ? mTabHeld.load(std::memory_order_acquire)
                                                                : mTabToggled.load(std::memory_order_acquire));
 
-                    if (!(hudClean && (cfgCopy.hud.enabled || showTab)) && !pauseOpen) return;
+                    // Java keeps its HUD while the chat is open.
+                    bool const hudBehindChat = es.hasChatScene && !es.isDeath && !es.hasPauseScene && !es.hasProgressScene
+                                            && mLastInGame.load(std::memory_order_relaxed);
+                    bool const drawHud       = (hudClean || hudBehindChat) && cfgCopy.hud.enabled;
+
+                    if (!drawHud && !(hudClean && showTab) && !pauseOpen) return;
 
                     ClipRestoreGuard clipGuard(uictx);
                     float const scale = drawScale(ci, cfgCopy.guiScalePercent, sw, sh);
@@ -4256,8 +4330,9 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                     }
                     NativeRenderer   nr(uictx, &ci, clip._x0, clip._y0, scale);
 
-                    if (hudClean && cfgCopy.hud.enabled) {
+                    if (drawHud) {
                         HudSnapshot snap = mHudCollector.collectHud(ci, nowSec);
+                        if (hudBehindChat) snap.hudHidden = false; // the chat counts as a menu there
                         ui::renderJavaHud(nr, snap, cfgCopy.hud, cfgCopy.uiStyle, sw, sh, nowSec);
                     }
 
@@ -4805,7 +4880,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     );
 
     self.getLogger().info(
-        "JavaUI v1.1.0 enabled (style={}, pack={}, mercury={}).",
+        "JavaUI v1.1.1 enabled (style={}, pack={}, mercury={}).",
         toString(initCfg.uiStyle),
         PackPinner::instance().statusSummary(),
         mMercuryDetected.load(std::memory_order_acquire) ? "deferred" : "none"
@@ -4840,6 +4915,11 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
     if (mJoinListener) { bus.removeListener(mJoinListener); mJoinListener.reset(); }
     if (mExitListener) { bus.removeListener(mExitListener); mExitListener.reset(); }
 
+    // A client update already running may still act (suspend input, start a ping): clean up after it.
+    for (int i = 0; i < 200 && mInFlight.load(std::memory_order_acquire) > 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
     if (auto ciRef = ll::service::getClientInstance()) {
         releaseBedrockServerLocator(&ciRef.value());
         clearInputSuspend(ciRef.value());
@@ -4850,13 +4930,9 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
         releaseBedrockServerLocator(nullptr);
     }
 
-    ContainerBridge::instance().uninstall();
+    bool const containerRemoved = ContainerBridge::instance().uninstall();
     PackPinner::instance().uninstall();
     mPinger.cancel();
-
-    for (int i = 0; i < 200 && mInFlight.load(std::memory_order_acquire) > 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
 
     mHideOreUIUntilSec.store(0.0, std::memory_order_release);
     // A hook counts as gone only when it really was removed.
@@ -4923,7 +4999,7 @@ bool JavaUIMod::disable(ll::mod::NativeMod& self) noexcept {
     }
 
     if (mHudTickInstalled || mGrabMouseInstalled || mClientUpdateInstalled || mFontHookInstalled || mTooltipHookInstalled
-        || mOreUIHookInstalled || mRouteHooksInstalled || mDisconnectHookInstalled) {
+        || mOreUIHookInstalled || mRouteHooksInstalled || mDisconnectHookInstalled || !containerRemoved) {
         self.getLogger().error("JavaUI: failed to remove some hooks.");
         return false;
     }

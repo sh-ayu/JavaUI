@@ -186,7 +186,9 @@ void MenuRouter::renderCreateWorld(IRenderer& r, float w, float h, PointerInput 
                    Color::fromHex(0xFF5555), 1.0f, TextAlign::Center, true);
     }
     float const footY = h - footerH + std::floor((footerH - 20.0f) * 0.5f);
-    addButton(r, Rect::xywh(cx - 154.0f, footY, 150.0f, 20.0f), tr("selectWorld.create"), ptr, [this]() {
+    addButton(r, Rect::xywh(cx - 154.0f, footY, 150.0f, 20.0f), tr("selectWorld.create"), ptr, [this, nowSec]() {
+        if (nowSec < mCreateSentUntil) return;
+        mCreateSentUntil = nowSec + 3.0;
         NewWorldOptions opts = mNewWorld;
         opts.name            = resolveNewWorldName(mNewWorld.name, tr("selectWorld.newWorld"));
         if (mCallbacks.onCreateWorld) mCallbacks.onCreateWorld(opts);

@@ -1,5 +1,57 @@
 # JavaUI
 
+## v1.1.1
+
+### Fixed
+
+- Bedrock's pause menu could show for a moment when returning to the window, mostly on slow machines.
+- Deleting a server asks first, as in Java.
+- Clicking "Create New World" quickly sends one request only.
+- The boss bar was missing: JavaUI hid Bedrock's without drawing its own. Bedrock's is shown now.
+- Clicking a world or server three times, or the join button twice, starts it once.
+- Changing servers from inside a world could end at the server list instead of the new server.
+- A world chosen while Bedrock is still leaving another one starts as soon as it can, instead of doing nothing.
+- After using Bedrock's pause menu from the Java one, the Java menu comes back the next time.
+- "Vanilla Pause" opens Bedrock's pause menu right away instead of returning to the game first.
+- Status effects and the scoreboard stay visible while the chat is open.
+- A server deleted here no longer returns from Bedrock's own server list on the next start.
+- Refreshing the world list keeps the selected world selected.
+- Shift+click with an item on the cursor moves only items with the same enchantments and name.
+- A full disk can no longer empty config.json or the resource pack list.
+- `"enabled": false` also turns off the inventory shortcuts and tooltips.
+- Bundled PPO: a problem in PPO no longer keeps JavaUI from starting.
+- Bundled PPO: when two packs share a UUID, a staged folder that is a link or holds a pack with another UUID is kept.
+
+### Added
+
+- `hud.cacheControls` (off by default, experimental): remembers Bedrock's HUD controls instead of searching for them every frame. The gain is small.
+
+### 日本語
+
+**修正**
+
+- 主に動作の重い環境で、ウィンドウに戻ったときに統合版のポーズ画面が一瞬見えることがありました。
+- サーバーの削除前に、Java 版と同じ確認画面を出します。
+- 「ワールドを新規作成」を連打しても、作成の要求は1回だけになります。
+- ボスバーが表示されませんでした（統合版のバーを隠すだけで、JavaUI 側は描いていませんでした）。統合版のバーを表示します。
+- ワールドやサーバーの行を3回クリックしたり、参加ボタンを連打したりしても、開始は1回だけになります。
+- ワールド内から別のサーバーへ移るとき、移動先につながらずサーバー一覧に戻ることがありました。
+- 統合版が前のワールドを閉じている間に選んだワールドは、無視されずに、準備ができ次第始まります。
+- Java 版のポーズ画面から統合版のポーズ画面を開いたあと、次からは Java 版の画面に戻ります。
+- ポーズ画面の「標準のポーズ画面」ボタンで、ゲームに戻らずにそのまま統合版の画面が開きます。
+- チャットを開いている間も、ステータス効果とスコアボードが表示されます。
+- 削除したサーバーが、次の起動で統合版の一覧から戻ってくることがありました。
+- ワールド一覧を更新しても、選択中のワールドが変わりません。
+- アイテムを持って Shift+クリックしたとき、エンチャントや名前まで同じアイテムだけを移動します。
+- ディスクの空きがないときに、config.json やリソースパックの一覧が空になることがありました。
+- `"enabled": false` で、インベントリのショートカットとツールチップもオフになります。
+- 内蔵 PPO: PPO に問題があっても、JavaUI は起動します。
+- 内蔵 PPO: 同じ UUID のパックが重複したとき、リンクになっているフォルダーや、別の UUID のパックが入っているフォルダーは消さずに残します。
+
+**追加**
+
+- `hud.cacheControls`（既定オフ、実験的）: 統合版の HUD 部品を毎フレーム探さず、覚えておきます。効果は小さめです。
+
 ## v1.1.0
 
 ### Added

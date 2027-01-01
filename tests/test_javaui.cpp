@@ -5,9 +5,11 @@
 #include "core/FlatWorld.h"
 #include "core/GameRules.h"
 #include "core/HudModel.h"
+#include "core/HudControlCache.h"
 #include "core/InventoryActions.h"
 #include "core/JavaTheme.h"
 #include "core/JavaUIConfig.h"
+#include "core/TransitionCover.h"
 #include "core/JoinDialogs.h"
 #include "core/Lang.h"
 #include "core/RakNetPinger.h"
@@ -1769,6 +1771,159 @@ void testReviewFixes() {
     assert(router.currentScreen() == MenuScreenId::Servers);
 }
 
+void testDeleteAndCreateGuards() {
+    setUiLang(UiLang::En);
+    JavaUIConfig cfg = JavaUIConfig::defaults();
+    cfg.servers      = {SavedServer{"One", "one.test", 19132}, SavedServer{"One", "one.test", 19132}, SavedServer{"Two", "two.test", 19132}};
+    RakNetPinger  pinger;
+    int           saves = 0, creates = 0;
+    MenuCallbacks cbs;
+    cbs.onConfigChanged = [&] { ++saves; };
+    cbs.onCreateWorld   = [&](NewWorldOptions const&) { ++creates; };
+    MenuRouter      router(cfg, pinger, std::move(cbs));
+    LiveMenuContext ctx;
+    auto frame = [&](double now) {
+        MockRenderer r;
+        router.render(r, 640.0f, 360.0f, PointerInput{-1.0f, -1.0f}, ctx, now);
+        return r;
+    };
+    auto shows = [](MockRenderer const& r, std::string_view text) {
+        return std::find(r.texts.begin(), r.texts.end(), text) != r.texts.end();
+    };
+    constexpr auto kQuestion = "Are you sure you want to remove this server?";
+    router.openScreen(MenuScreenId::Servers);
+    assert(clickLabel(router, frame(1.0), "One", ctx, 1.0)); // the first of two equal entries
+    // Delete only asks; Cancel, Esc and leaving the screen keep the entry.
+    assert(clickLabel(router, frame(2.0), "Delete", ctx, 2.0));
+    auto asked = frame(2.1);
+    assert(cfg.servers.size() == 3 && saves == 0 && shows(asked, kQuestion));
+    assert(shows(asked, "'One' will be lost forever! (A long time!)"));
+    assert(clickLabel(router, asked, "Cancel", ctx, 2.2));
+    assert(!shows(frame(2.3), kQuestion));
+    assert(clickLabel(router, frame(3.0), "Delete", ctx, 3.0));
+    router.onKeyDown(0x1B, false, 3.1, ctx);
+    assert(router.currentScreen() == MenuScreenId::Servers && !shows(frame(3.2), kQuestion));
+    assert(clickLabel(router, frame(4.0), "Delete", ctx, 4.0));
+    router.openScreen(MenuScreenId::Servers);
+    assert(!shows(frame(4.1), kQuestion) && saves == 0);
+    // Confirmed: one entry goes, also when the button is hit twice before the next frame.
+    assert(clickLabel(router, frame(5.0), "Delete", ctx, 5.0));
+    auto confirm = frame(5.1);
+    assert(clickLabel(router, confirm, "Delete", ctx, 5.1) && clickLabel(router, confirm, "Delete", ctx, 5.1));
+    assert(saves == 1 && cfg.servers.size() == 2);
+    assert(cfg.servers[0].name == "One" && cfg.servers[1].name == "Two"); // the other equal entry and the rest stay
+    auto const reread = JavaUIConfig::parseJson(cfg.toJson());
+    assert(reread.removedServers == cfg.removedServers && reread.isServerRemoved(cfg.servers[0])
+           && !reread.isServerRemoved(cfg.servers[1]));
+    // Nothing is selected afterwards, so another Delete does nothing.
+    clickLabel(router, frame(6.0), "Delete", ctx, 6.0);
+    assert(!shows(frame(6.1), kQuestion));
+
+    // A double click joins once; a third click is a new first one.
+    {
+        int  joins = 0, launches = 0;
+        MenuCallbacks c;
+        c.onConnectServer = [&](SavedServer const&) { ++joins; };
+        c.onLaunchWorld   = [&](LocalWorldEntry const&) { ++launches; };
+        MenuRouter rows(cfg, pinger, std::move(c));
+        auto       show = [&](double t) { MockRenderer r; rows.render(r, 640.0f, 360.0f, {}, ctx, t); return r; };
+        rows.openScreen(MenuScreenId::Servers);
+        auto list = show(1.0);
+        for (double t : {1.0, 1.1, 1.2}) assert(clickLabel(rows, list, "Two", ctx, t));
+        assert(joins == 1);
+        LocalWorldEntry wa, wb;
+        wa.levelId = "a"; wa.name = "Alpha";
+        wb.levelId = "b"; wb.name = "Beta";
+        rows.setWorlds({wa, wb});
+        rows.openScreen(MenuScreenId::Worlds);
+        assert(clickLabel(rows, show(2.0), "Alpha", ctx, 2.0));
+        rows.setWorlds({wb, wa}); // refreshed in another order: the selection follows its world
+        auto worlds = show(3.0);
+        for (double t : {3.0, 3.1, 3.2}) assert(clickLabel(rows, worlds, "Alpha", ctx, t));
+        assert(launches == 1);
+        // A refused creation comes back from the loading screen with the options kept.
+        rows.openScreen(MenuScreenId::CreateWorld);
+        rows.openScreen(MenuScreenId::Loading);
+        rows.showCreateBusy(4.0);
+        assert(rows.currentScreen() == MenuScreenId::CreateWorld);
+    }
+
+    // Create New World: one request however fast the clicks come, and again after the game refused it.
+    router.openScreen(MenuScreenId::CreateWorld);
+    auto create = frame(10.0);
+    assert(clickLabel(router, create, "Create New World", ctx, 10.0) && clickLabel(router, create, "Create New World", ctx, 10.0));
+    clickLabel(router, frame(10.5), "Create New World", ctx, 10.5);
+    assert(creates == 1);
+    router.showCreateBusy(10.6);
+    clickLabel(router, frame(10.7), "Create New World", ctx, 10.7);
+    assert(creates == 2);
+    clickLabel(router, frame(14.0), "Create New World", ctx, 14.0); // no answer at all: not locked for good
+    assert(creates == 3);
+}
+
+void testTransitionCover() {
+    auto coveredFor = [](double fps) {
+        TransitionCover c;
+        double          t = 100.0;
+        int             frames = 0;
+        while (frames < 100000 && c.cover(t)) { ++frames; t += 1.0 / fps; }
+        assert(frames < 100000 && c.justExpired());
+        assert(!c.cover(t) && !c.justExpired()); // stays visible, reported once
+        assert(c.cover(t + 1.0));                // a later transition is covered again
+        return frames / fps;
+    };
+    assert(std::abs(coveredFor(240.0) - 1.0) < 0.05);
+    assert(std::abs(coveredFor(60.0) - 1.0) < 0.05);
+    assert(coveredFor(10.0) > 5.0); // slow frames: the transition itself takes longer, too
+
+    TransitionCover c; // another window is in front for 10 s: nothing is used up, and the limit starts on return
+    double          t = 100.0;
+    for (int i = 0; i < 600; ++i, t += 1.0 / 60.0) assert(c.cover(t, false));
+    int frames = 0;
+    while (frames < 1000 && c.cover(t)) { ++frames; t += 1.0 / 60.0; }
+    assert(frames > 50 && frames < 70);
+}
+
+void testStagedDuplicateReplaced() {
+    namespace fs = std::filesystem;
+    auto root = fs::temp_directory_path() / ("javaui-dup-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto pack = [&](char const* dir, char const* name, char const* version) {
+        fs::create_directories(root / "packs" / dir);
+        std::ofstream(root / "packs" / dir / "manifest.json")
+            << R"({"format_version":2,"header":{"name":")" << name
+            << R"(","description":"","uuid":"a1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d5","version":)" << version
+            << R"(,"min_engine_version":[1,20,0]},"modules":[{"type":"resources","uuid":"b1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d6","version":[1,0,0]}]})";
+    };
+    auto dirs = [&] {
+        int n = 0;
+        for (auto const& e : fs::directory_iterator(root / "stage")) n += e.is_directory() ? 1 : 0;
+        return n;
+    };
+    pack("a", "First", "[1,0,0]");
+    ppo::ImportOptions o;
+    o.srcDir   = root / "packs";
+    o.stageDir = root / "stage";
+    o.priorityOrder = {"b", "a"};
+    pack("b", "Second", "[2,0,0]");
+    auto res = ppo::importPacks(o); // b takes a's place: our own copy of a goes
+    assert(res.errors.empty() && res.packs.size() == 1 && res.packs[0].source == "b");
+    assert(dirs() == 1 && fs::exists(res.packs[0].stagedPath / "manifest.json"));
+
+    // The same again, but a's staged folder holds another pack by now: it stays.
+    fs::remove_all(root / "packs" / "b");
+    res = ppo::importPacks(o);
+    assert(res.packs.size() == 1 && res.packs[0].source == "a");
+    auto const foreign = res.packs[0].stagedPath;
+    pack("b", "Second", "[2,0,0]");
+    {
+        std::ofstream(foreign / "manifest.json")
+            << R"({"format_version":2,"header":{"name":"Other","description":"","uuid":"c1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d5","version":[1,0,0],"min_engine_version":[1,20,0]},"modules":[{"type":"resources","uuid":"d1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d6","version":[1,0,0]}]})";
+    }
+    res = ppo::importPacks(o);
+    assert(fs::exists(foreign / "manifest.json"));
+    fs::remove_all(root);
+}
+
 void testWorldScanCancellation() {
     namespace fs = std::filesystem;
     auto root = fs::temp_directory_path() /
@@ -1791,13 +1946,69 @@ struct FakeControl {
     std::string                               name;
     std::vector<std::shared_ptr<FakeControl>> children;
     bool                                      visible = true;
+    std::weak_ptr<FakeControl> parent;
 };
 struct FakeAccess {
+    static auto parent(FakeControl const& c) { return c.parent.lock(); }
     static std::string const& name(FakeControl const& c) { return c.name; }
     static auto const&        children(FakeControl const& c) { return c.children; }
     static bool               isVisible(FakeControl const& c) { return c.visible; }
     static void               setVisible(FakeControl& c, bool on) { c.visible = on; }
 };
+
+void testHudControlCache() {
+    HudControlCache<FakeControl, FakeAccess> cache;
+    HudModuleConfig cfg;
+    auto root = std::make_shared<FakeControl>();
+    auto add = [&](char const* name) {
+        auto node = std::make_shared<FakeControl>();
+        node->name = name;
+        node->parent = root;
+        root->children.push_back(node);
+        return node;
+    };
+    for (auto name : {"mob_effects_renderer", "sidebar", "heart_rend", "armor_rend",
+                      "hunger_rend", "bubbles_rend_0", "bubbles_rend_1"}) add(name);
+    auto frame = [&](bool enabled = true) {
+        int calls = 0;
+        cache.apply(root, enabled, cfg, [&](char const* name) -> std::shared_ptr<FakeControl> {
+            ++calls;
+            for (auto& child : root->children) if (child->name == name) return child;
+            return {};
+        });
+        return calls;
+    };
+    assert(!JavaUIConfig::parseJson("{}").hud.cacheControls);
+    assert(frame() == 7 && frame() == 7);
+    cfg.cacheControls = JavaUIConfig::parseJson(R"({"hud":{"cacheControls":true}})").hud.cacheControls;
+    assert(frame() == 7 && frame() == 0);
+    auto& nodes = root->children;
+    assert(!nodes[0]->visible && !nodes[1]->visible && nodes[2]->visible);
+    cfg.javaScoreboard = false;
+    cfg.javaStatusBars = true;
+    assert(frame() == 0 && nodes[1]->visible && !nodes[0]->visible);
+    for (size_t i = 2; i < 7; ++i) assert(!nodes[i]->visible);
+    assert(frame(false) == 0);
+    for (auto& node : nodes) assert(node->visible);
+    auto stale = nodes.back();
+    nodes.pop_back();
+    assert(frame() == 1 && stale->visible);
+    auto replacement = add("bubbles_rend_1");
+    assert(frame() == 1 && !replacement->visible);
+    replacement->name = "other";
+    assert(frame(false) == 1 && !replacement->visible);
+    std::weak_ptr<FakeControl> expired = nodes.front();
+    nodes.erase(nodes.begin());
+    assert(expired.expired() && frame() == 2);
+    auto oldRoot = root;
+    root = std::make_shared<FakeControl>();
+    auto boss   = add("boss_health_panel"); // Java's bar has no data yet: Bedrock's stays
+    auto effect = add("mob_effects_renderer");
+    assert(frame() == 7 && !effect->visible && boss->visible);
+    effect->parent.reset();
+    cfg.enabled = false;
+    assert(frame() == 7 && effect->visible && frame() == 7);
+}
 
 void testJoinDialogs() {
     assert(keepJoinResult(MenuScreenId::Disconnect, true));
@@ -1916,8 +2127,12 @@ int main(int argc, char** argv) {
     testLineWrapping();
     testTitleSettingsIcons();
     testReviewFixes();
+    testDeleteAndCreateGuards();
+    testTransitionCover();
+    testStagedDuplicateReplaced();
     testWorldScanCancellation();
+    testHudControlCache();
     testJoinDialogs();
-    std::cout << "All JavaUI unit tests passed (19/19 suites)." << std::endl;
+    std::cout << "All JavaUI unit tests passed (23/23 suites)." << std::endl;
     return 0;
 }

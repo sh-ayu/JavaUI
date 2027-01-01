@@ -56,11 +56,13 @@ void MenuRouter::openScreen(MenuScreenId id) {
     mFocusedField = 0;
     mDeathConfirm = false;
     mWorldDeleteConfirm.reset();
+    mServerDeleteConfirm.reset();
     if (id == MenuScreenId::OptionsHub || id == MenuScreenId::OptionsCategory) {
         syncJavaUISettingsFromConfig();
     }
     if (id == MenuScreenId::CreateWorld) {
         mCreateBusyUntil    = 0.0;
+        mCreateSentUntil    = 0.0;
         mCreateTab          = 0;
         mNewWorld           = NewWorldOptions{};
         mNewWorld.name      = std::string(tr("selectWorld.newWorld"));
@@ -101,9 +103,16 @@ void MenuRouter::closeOverlay() noexcept {
 }
 
 void MenuRouter::setWorlds(std::vector<LocalWorldEntry> worlds) {
-    mWorlds = std::move(worlds);
-    if (mSelectedWorldIdx >= static_cast<int>(mWorlds.size())) {
-        mSelectedWorldIdx = mWorlds.empty() ? -1 : 0;
+    // The selection follows its world: a refresh may reorder the list.
+    std::string selected;
+    if (mSelectedWorldIdx >= 0 && mSelectedWorldIdx < static_cast<int>(mWorlds.size())) {
+        selected = mWorlds[static_cast<size_t>(mSelectedWorldIdx)].levelId;
+    }
+    mWorlds            = std::move(worlds);
+    mLastWorldClickIdx = -1;
+    mSelectedWorldIdx  = -1;
+    for (size_t i = 0; i < mWorlds.size() && !selected.empty(); ++i) {
+        if (mWorlds[i].levelId == selected) mSelectedWorldIdx = static_cast<int>(i);
     }
 }
 
@@ -280,7 +289,7 @@ bool MenuRouter::onMouseDown(float x, float y, int button, double nowSec, LiveMe
             if (mScreen == MenuScreenId::Worlds) {
                 bool const dbl = (idx == mLastWorldClickIdx) && (nowSec - mLastWorldClickSec <= 0.35);
                 mSelectedWorldIdx  = idx;
-                mLastWorldClickIdx = idx;
+                mLastWorldClickIdx = dbl ? -1 : idx; // a third click is not another double click
                 mLastWorldClickSec = nowSec;
                 if (dbl && idx >= 0 && idx < static_cast<int>(mWorlds.size()) && mCallbacks.onLaunchWorld) {
                     mCallbacks.onLaunchWorld(mWorlds[static_cast<size_t>(idx)]);
@@ -305,7 +314,7 @@ bool MenuRouter::onMouseDown(float x, float y, int button, double nowSec, LiveMe
             if (mScreen == MenuScreenId::Servers) {
                 bool const dbl = (idx == mLastServerClickIdx) && (nowSec - mLastServerClickSec <= 0.35);
                 mSelectedServerIdx  = idx;
-                mLastServerClickIdx = idx;
+                mLastServerClickIdx = dbl ? -1 : idx;
                 mLastServerClickSec = nowSec;
                 if (dbl && idx >= 0 && idx < static_cast<int>(mConfig.servers.size()) && mCallbacks.onConnectServer) {
                     mLastConnectedServer = mConfig.servers[static_cast<size_t>(idx)];
@@ -438,6 +447,10 @@ bool MenuRouter::onKeyDown(int vkCode, bool ctrlDown, double nowSec, LiveMenuCon
             openScreen(mReturnScreen);
             return true;
         case MenuScreenId::Servers:
+            if (mServerDeleteConfirm.has_value()) {
+                mServerDeleteConfirm.reset();
+                return true;
+            }
             openScreen(mReturnScreen);
             return true;
         case MenuScreenId::Disconnect:

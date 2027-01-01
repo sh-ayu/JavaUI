@@ -344,6 +344,16 @@ float JavaUIConfig::effectiveScale(int percent, float width, float height, float
     return effectiveScale(percent, clientWidth / automatic, clientHeight / automatic) * automatic / current;
 }
 
+static std::string serverKey(SavedServer const& s) { return s.host + ":" + std::to_string(s.port); }
+
+void JavaUIConfig::rememberRemovedServer(SavedServer const& server) {
+    if (!isServerRemoved(server)) removedServers.push_back(serverKey(server));
+}
+
+bool JavaUIConfig::isServerRemoved(SavedServer const& server) const {
+    return std::find(removedServers.begin(), removedServers.end(), serverKey(server)) != removedServers.end();
+}
+
 JavaUIConfig JavaUIConfig::defaults() {
     return JavaUIConfig{};
 }
@@ -400,6 +410,7 @@ JavaUIConfig JavaUIConfig::parseJson(std::string_view jsonText, bool* parsed) {
 
     if (auto* h = root.find("hud"); h && h->type == JsonValue::Type::Object) {
         if (auto* v = h->find("enabled")) cfg.hud.enabled = v->asBool(cfg.hud.enabled);
+        if (auto* v = h->find("cacheControls")) cfg.hud.cacheControls = v->asBool(cfg.hud.cacheControls);
         // Migrate schema v1 HUD defaults so overlapping hotbar/vitals/xp overlays don't stay doubled.
         if (loadedSchema >= 2) {
             if (auto* v = h->find("javaHotbar")) cfg.hud.javaHotbar = v->asBool(cfg.hud.javaHotbar);
@@ -441,6 +452,12 @@ JavaUIConfig JavaUIConfig::parseJson(std::string_view jsonText, bool* parsed) {
                 if (sv.name.empty()) sv.name = sv.host;
                 cfg.servers.push_back(std::move(sv));
             }
+        }
+    }
+
+    if (auto* s = root.find("removedServers"); s && s->type == JsonValue::Type::Array) {
+        for (auto const& item : s->aVal) {
+            if (auto key = item.asString(""); !key.empty()) cfg.removedServers.push_back(std::move(key));
         }
     }
 
@@ -507,6 +524,7 @@ std::string JavaUIConfig::toJson() const {
     os << "    \"enabled\": " << boolStr(hud.enabled) << ",\n";
     os << "    \"javaHotbar\": " << boolStr(hud.javaHotbar) << ",\n";
     os << "    \"javaStatusBars\": " << boolStr(hud.javaStatusBars) << ",\n";
+    os << "    \"cacheControls\": " << boolStr(hud.cacheControls) << ",\n";
     os << "    \"javaXpBar\": " << boolStr(hud.javaXpBar) << ",\n";
     os << "    \"javaBossBar\": " << boolStr(hud.javaBossBar) << ",\n";
     os << "    \"javaStatusEffects\": " << boolStr(hud.javaStatusEffects) << ",\n";
@@ -542,6 +560,10 @@ std::string JavaUIConfig::toJson() const {
     }
     os << "],\n";
 
+    os << "  \"removedServers\": [";
+    for (size_t i = 0; i < removedServers.size(); ++i) os << (i ? ", " : "") << escapeJson(removedServers[i]);
+    os << "],\n";
+
     if (lastWorld.has_value()) {
         os << "  \"lastWorld\": { \"levelId\": " << escapeJson(lastWorld->levelId)
            << ", \"name\": " << escapeJson(lastWorld->name)
@@ -566,14 +588,18 @@ bool JavaUIConfig::saveToFile(std::filesystem::path const& path) const {
             if (!f) return false;
             std::string json = toJson();
             f.write(json.data(), static_cast<std::streamsize>(json.size()));
-            if (!f.good()) return false;
+            f.close(); // a full disk may only show here
+            if (!f) {
+                std::filesystem::remove(tmp, ec);
+                return false;
+            }
         }
         std::filesystem::rename(tmp, path, ec);
-        if (ec) {
-            std::filesystem::copy_file(tmp, path, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) { // keep the old file whole
             std::filesystem::remove(tmp, ec);
+            return false;
         }
-        return !ec;
+        return true;
     } catch (...) {
         return false;
     }

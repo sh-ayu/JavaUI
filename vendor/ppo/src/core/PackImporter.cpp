@@ -395,10 +395,10 @@ ManagedMap loadManaged(fs::path const& stageDir, std::vector<std::string>& warni
 
 // JavaUI: the state file alone does not make a folder ours. It has to be a plain folder directly in the staging
 // directory that still holds the pack we put there; anything else (replaced by hand, a link, an edited entry) stays.
-bool ownsStagedDir(fs::path const& stageDir, std::string const& dir, ManagedEntry const& e) {
+bool ownsStagedName(fs::path const& stageDir, std::string const& dir, std::string const& uuid) {
     fs::path const name = utf8ToPath(dir);
     if (dir.empty() || dir == "." || dir == ".." || dir.find_first_of("/\\:") != std::string::npos || name.has_root_path()
-        || name != name.filename() || e.uuid.empty()) return false;
+        || name != name.filename() || uuid.empty()) return false;
     std::error_code ec;
     auto const      status = fs::symlink_status(stageDir / name, ec);
     if (ec || status.type() != fs::file_type::directory) return false; // junctions report their own type
@@ -406,7 +406,16 @@ bool ownsStagedDir(fs::path const& stageDir, std::string const& dir, ManagedEntr
     auto const  text = readFileText(stageDir / name / "manifest.json", ok);
     if (!ok) return false;
     auto const parsed = parseManifest(text);
-    return parsed.ok && lowerStr(parsed.manifest.headerUuid) == lowerStr(e.uuid);
+    return parsed.ok && lowerStr(parsed.manifest.headerUuid) == lowerStr(uuid);
+}
+bool ownsStagedDir(fs::path const& stageDir, std::string const& dir, ManagedEntry const& e) {
+    return ownsStagedName(stageDir, dir, e.uuid);
+}
+// A path staged earlier in this run: it must sit directly in the staging directory.
+bool ownsStagedPath(fs::path const& stageDir, fs::path const& path, std::string const& uuid) {
+    std::error_code ec;
+    if (!fs::equivalent(path.parent_path(), stageDir, ec) || ec) return false;
+    return ownsStagedName(stageDir, pathToUtf8(path.filename()), uuid);
 }
 
 bool saveManaged(fs::path const& stageDir, ManagedMap const& m, std::string& err) {
@@ -609,6 +618,8 @@ ImportResult importPacks(ImportOptions const& opts) {
                                     "in-world rescan: keeping replaced dir " + oldDir
                                     + " on disk, cleanup deferred to next startup"
                                 );
+                            } else if (!ownsStagedPath(opts.stageDir, oldStagedPath, uuid)) {
+                                res.warnings.emplace_back("replaced dir " + oldDir + " kept: not the staged pack");
                             } else {
                                 std::string rmErr;
                                 removeAllSafe(oldStagedPath, rmErr);
@@ -971,6 +982,8 @@ ImportResult importPacks(ImportOptions const& opts) {
                         "in-world rescan: keeping replaced dir " + oldDir
                         + " on disk, cleanup deferred to next startup"
                     );
+                } else if (!ownsStagedPath(opts.stageDir, win.stagedPath, uuid)) {
+                    res.warnings.emplace_back("replaced dir " + oldDir + " kept: not the staged pack");
                 } else {
                     std::string err;
                     removeAllSafe(win.stagedPath, err);

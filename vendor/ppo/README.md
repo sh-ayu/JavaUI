@@ -2,8 +2,8 @@ PackPriorityOverride, MIT, sh-ayu
 ================================
 
 Source: https://github.com/sh-ayu/PackPriorityOverride at dd062e8bf37a55d2e70d71a73b0dd535117e0c37 (local checkout).
-The core is a snapshot; PackImporter.cpp additionally checks ownsStagedDir before
-it deletes a staged folder. For joint development set xmake option
+The core is a snapshot; PackImporter.cpp additionally checks ownsStagedDir /
+ownsStagedPath before it deletes a staged folder (same as standalone 44a23a6). For joint development set xmake option
 --ppo_core_src=<absolute path to PPO src> to compile the standalone project's
 core directly. Update the snapshot before packaging. No SDK is vendored.
 

@@ -131,7 +131,11 @@ bool writeFileAtomic(std::filesystem::path const& p, std::string const& text) {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
         out << text;
-        if (!out) return false;
+        out.close(); // a full disk may only show here
+        if (!out) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
     }
     std::filesystem::rename(tmp, p, ec);
     if (ec) {

@@ -207,29 +207,45 @@ void MenuRouter::renderWorlds(
     });
 }
 
-void MenuRouter::renderWorldDeleteConfirm(IRenderer& r, float w, float h, PointerInput ptr) {
-    // Java 1.21.11 WorldListEntry#deleteWorld: ConfirmScreen("selectWorld.deleteQuestion",
-    // "selectWorld.deleteWarning"(name), "selectWorld.deleteButton", Cancel). ConfirmScreen: a vertical layout
-    // (spacing 8) of the title (9), the message (one line here, 9) and a button row (padding-top 16, two 150x20
-    // buttons 4px apart), centred in the screen: 70px tall.
+void MenuRouter::renderDeleteConfirm(
+    IRenderer&            r,
+    float                 w,
+    float                 h,
+    PointerInput          ptr,
+    std::string_view      keyPrefix,
+    std::string const&    name,
+    std::function<void()> onDelete,
+    std::function<void()> onCancel
+) {
+    // Java 1.21.11 ConfirmScreen("<prefix>.deleteQuestion", "<prefix>.deleteWarning"(name), "<prefix>.deleteButton",
+    // Cancel): a vertical layout (spacing 8) of the title (9), the message (one line here, 9) and a button row
+    // (padding-top 16, two 150x20 buttons 4px apart), centred in the screen: 70px tall.
     auto const& pal = getJavaPalette(mConfig.uiStyle);
     drawMenuBackdrop(r, mConfig.uiStyle, w, h, false);
-    LocalWorldEntry const target = *mWorldDeleteConfirm;
+    std::string const prefix(keyPrefix);
 
     float const top  = std::floor((h - 70.0f) / 2.0f);
     float const rowX = std::floor((w - 304.0f) / 2.0f);
     float const rowY = top + 9.0f + 8.0f + 9.0f + 8.0f + 16.0f;
-    r.drawText(Rect::xywh(0.0f, top, w, 9.0f), tr("selectWorld.deleteQuestion"), pal.textNormal, 1.0f, TextAlign::Center, true);
-    r.drawText(Rect::xywh(25.0f, top + 17.0f, w - 50.0f, 9.0f), trf("selectWorld.deleteWarning", {target.name}), pal.textNormal, 1.0f, TextAlign::Center, true);
+    r.drawText(Rect::xywh(0.0f, top, w, 9.0f), tr(prefix + ".deleteQuestion"), pal.textNormal, 1.0f, TextAlign::Center, true);
+    r.drawText(Rect::xywh(25.0f, top + 17.0f, w - 50.0f, 9.0f), trf(prefix + ".deleteWarning", {name}), pal.textNormal, 1.0f, TextAlign::Center, true);
 
-    addButton(r, Rect::xywh(rowX, rowY, 150.0f, 20.0f), tr("selectWorld.deleteButton"), ptr, [this, target]() {
-        mWorldDeleteConfirm.reset();
-        mSelectedWorldIdx = -1;
-        if (mCallbacks.onDeleteWorld) mCallbacks.onDeleteWorld(target);
-    });
-    addButton(r, Rect::xywh(rowX + 154.0f, rowY, 150.0f, 20.0f), tr("gui.cancel"), ptr, [this]() {
-        mWorldDeleteConfirm.reset();
-    });
+    addButton(r, Rect::xywh(rowX, rowY, 150.0f, 20.0f), tr(prefix + ".deleteButton"), ptr, std::move(onDelete));
+    addButton(r, Rect::xywh(rowX + 154.0f, rowY, 150.0f, 20.0f), tr("gui.cancel"), ptr, std::move(onCancel));
+}
+
+void MenuRouter::renderWorldDeleteConfirm(IRenderer& r, float w, float h, PointerInput ptr) {
+    LocalWorldEntry const target = *mWorldDeleteConfirm;
+    renderDeleteConfirm(
+        r, w, h, ptr, "selectWorld", target.name,
+        [this, target]() {
+            if (!mWorldDeleteConfirm) return; // a second click before the next frame
+            mWorldDeleteConfirm.reset();
+            mSelectedWorldIdx = -1;
+            if (mCallbacks.onDeleteWorld) mCallbacks.onDeleteWorld(target);
+        },
+        [this]() { mWorldDeleteConfirm.reset(); }
+    );
 }
 
 } // namespace javaui::ui

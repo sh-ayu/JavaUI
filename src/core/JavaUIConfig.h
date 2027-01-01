@@ -66,6 +66,7 @@ struct HudModuleConfig {
     bool  javaHeldItemName  = false; // Off by default to avoid doubling vanilla held item popup
     bool  javaOffhandSlot   = true;  // Left side of hotbar when holding offhand item (Java-exclusive HUD)
     float hudOpacity        = 1.0f;
+    bool cacheControls      = false;
 };
 
 struct ContainerModuleConfig {
@@ -102,7 +103,11 @@ struct JavaUIConfig {
     ContainerModuleConfig container;
 
     std::vector<SavedServer>   servers;
+    std::vector<std::string>   removedServers; // "host:port" deleted here: not imported again from external_servers.txt
     std::optional<RecentWorld> lastWorld;
+
+    void rememberRemovedServer(SavedServer const& server);
+    bool isServerRemoved(SavedServer const& server) const;
 
     static JavaUIConfig defaults();
     // `parsed` (optional) is set to false when the text is not a JSON object (the defaults are returned then);
