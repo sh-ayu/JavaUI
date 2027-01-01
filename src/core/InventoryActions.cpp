@@ -18,17 +18,13 @@ bool parseIntStrict(std::string_view sv, int& out) noexcept {
     return true;
 }
 
-int sanitizeVk(int raw) noexcept {
-    if (raw <= 0 || raw > 255) return 0;
-    return raw;
-}
-
 } // namespace
 
 bool parseOptionsTxtKeybindsText(std::string_view text, InventoryKeybinds& out) {
     bool               anyFound     = false;
     std::array<bool, 9> hotbarFromT0{};
     bool               dropFromT0   = false;
+    bool               pickFromT0   = false;
 
     size_t pos = 0;
     while (pos < text.size()) {
@@ -48,7 +44,7 @@ bool parseOptionsTxtKeybindsText(std::string_view text, InventoryKeybinds& out) 
 
         int rawCode = 0;
         if (!parseIntStrict(val, rawCode)) continue;
-        int const vk = sanitizeVk(rawCode);
+        int const vk = bedrockKeyToVk(rawCode);
 
         bool const isType0 = key.starts_with("keyboard_type_0_");
         bool const isType1 = key.starts_with("keyboard_type_1_");
@@ -62,6 +58,15 @@ bool parseOptionsTxtKeybindsText(std::string_view text, InventoryKeybinds& out) 
             if (isType0 || !dropFromT0) {
                 out.dropVk = vk;
                 if (isType0) dropFromT0 = true;
+                anyFound = true;
+            }
+            continue;
+        }
+
+        if (action == "key.pickItem") {
+            if (isType0 || !pickFromT0) {
+                out.pickVk = vk;
+                if (isType0) pickFromT0 = true;
                 anyFound = true;
             }
             continue;
@@ -99,15 +104,17 @@ bool isShortcutCollection(std::string_view collection) noexcept {
 
 bool isSwapTargetCollection(std::string_view collection) noexcept {
     if (!isShortcutCollection(collection)) return false;
+    if (collection == "brewing_result_items") return true; // the bottles, not a result
     auto endsWith = [&](std::string_view suffix) {
         return collection.size() >= suffix.size() && collection.substr(collection.size() - suffix.size()) == suffix;
     };
-    return !endsWith("_output_items") && !endsWith("_result_items");
+    return !endsWith("_output_items") && !endsWith("_result_items") && !endsWith("_result_item");
 }
 
 void InventoryShortcutPlanner::reset() noexcept {
     mLastClickSec  = -10.0;
     mLastClickSlot = {};
+    mQuickMoved    = false;
 }
 
 InventoryShortcutAction InventoryShortcutPlanner::onKeyDown(
@@ -118,13 +125,24 @@ InventoryShortcutAction InventoryShortcutPlanner::onKeyDown(
     bool                         hasHoveredItem,
     bool                         hasCursorItem,
     ContainerModuleConfig const& cfg,
-    InventoryKeybinds const&     binds
+    InventoryKeybinds const&     binds,
+    bool                         creative
 ) const noexcept {
     InventoryShortcutAction act{};
-    if (!cfg.enabled || !cfg.shortcutsEnabled || !hoveredSlot.valid() || vkCode <= 0
-        || !isShortcutCollection(hoveredSlot.collection)) {
+    if (!cfg.enabled || !cfg.shortcutsEnabled || !hoveredSlot.valid() || vkCode <= 0) return act;
+
+    // Java AbstractContainerScreen: the pick item key clones a full stack, in creative with an empty cursor only.
+    // A mouse button is checked before the hotbar bindings (mouseClicked), a key after them (keyPressed).
+    // The creative grid does not report its items here, so a slot of it counts as filled.
+    bool const picks = creative && binds.pickVk != 0 && vkCode == binds.pickVk && !hasCursorItem
+                    && (hasHoveredItem || hoveredSlot.collection.starts_with("recipe_"));
+    auto       pick  = [&] {
+        act.kind       = InventoryActionKind::CloneToCursor;
+        act.targetSlot = hoveredSlot;
         return act;
-    }
+    };
+    if (picks && isMouseVk(vkCode)) return pick();
+    if (!isShortcutCollection(hoveredSlot.collection)) return act;
 
     // 1. Hotbar swap (highest priority so user-rebound keys like Q/F/R/Z/C NEVER accidentally drop items!)
     int matchedHotbarSlot = -1;
@@ -141,18 +159,18 @@ InventoryShortcutAction InventoryShortcutPlanner::onKeyDown(
         if (hoveredSlot.collection == "hotbar_items" && hoveredSlot.index == matchedHotbarSlot) {
             return act; // Same slot no-op
         }
-        if (!isSwapTargetCollection(hoveredSlot.collection)) {
-            return act; // Swallow the key: never fall through to drop/offhand from these slots.
-        }
         act.kind       = InventoryActionKind::SwapWithHotbar;
         act.targetSlot = hoveredSlot;
         act.hotbarSlot = matchedHotbarSlot;
         return act;
     }
 
+    if (picks) return pick();
+
     // 2. Hover drop using the player's actual Bedrock key.drop binding (key = 1 item, Ctrl+key = full stack)
     if (binds.dropVk != 0 && vkCode == binds.dropVk) {
-        if (cfg.shortcutHoverDrop && !hasCursorItem && hasHoveredItem) {
+        // Java reads the drop key in keyPressed only, so a mouse button never drops here.
+        if (cfg.shortcutHoverDrop && !isMouseVk(vkCode) && !hasCursorItem && hasHoveredItem) {
             act.kind       = ctrlDown ? InventoryActionKind::DropStack : InventoryActionKind::DropOne;
             act.targetSlot = hoveredSlot;
         }
@@ -178,7 +196,8 @@ InventoryShortcutAction InventoryShortcutPlanner::onLeftClick(
     SlotRef const&               hoveredSlot,
     bool                         hasHoveredItem,
     bool                         hasCursorItem,
-    ContainerModuleConfig const& cfg
+    ContainerModuleConfig const& cfg,
+    bool                         rightButton
 ) noexcept {
     InventoryShortcutAction act{};
     if (!cfg.enabled || !cfg.shortcutsEnabled || !cfg.shortcutDoubleClick || !hoveredSlot.valid()
@@ -186,28 +205,43 @@ InventoryShortcutAction InventoryShortcutPlanner::onLeftClick(
         return act;
     }
 
-    bool const isDoubleClick = (hoveredSlot == mLastClickSlot) && (nowSec - mLastClickSec >= 0.0)
-                            && (nowSec - mLastClickSec <= kDoubleClickWindowSec);
-
-    if (shiftDown && hasCursorItem && hasHoveredItem) {
-        // Java Shift + click while holding an item on cursor: move all matching items across containers.
-        act.kind       = InventoryActionKind::BulkQuickMoveSame;
-        act.targetSlot = hoveredSlot;
+    if (rightButton) { // Java: Shift + right click moves the slot too; double-clicks are for the left button
         reset();
+        if (shiftDown && hasHoveredItem && isSwapTargetCollection(hoveredSlot.collection)) {
+            act.kind       = InventoryActionKind::QuickMoveOne;
+            act.targetSlot = hoveredSlot;
+        }
         return act;
     }
 
-    if (isDoubleClick && hasCursorItem) {
-        // Java double-click: gather matching items into cursor stack.
-        act.kind       = InventoryActionKind::GatherToCursor;
+    bool const isDoubleClick = (hoveredSlot == mLastClickSlot) && (nowSec - mLastClickSec >= 0.0)
+                            && (nowSec - mLastClickSec < kDoubleClickWindowSec);
+    auto       act2          = [&](InventoryActionKind kind) {
+        act.kind       = kind;
         act.targetSlot = hoveredSlot;
-        reset();
         return act;
+    };
+
+    // Java: each Shift+click moves one slot, whether or not the cursor holds an item. The second click of a double-click
+    // moves every slot holding the item that was moved before. With an empty cursor the second click looks at the slot
+    // again, so it only does that when something was left in (or returned to) the slot.
+    if (shiftDown && isDoubleClick && (hasCursorItem ? mQuickMoved : hasHoveredItem)) {
+        reset();
+        return act2(InventoryActionKind::BulkQuickMoveSame);
+    }
+    // Result slots stay with Bedrock: it crafts as often as the ingredients allow.
+    bool const quickMove = shiftDown && hasHoveredItem && isSwapTargetCollection(hoveredSlot.collection);
+
+    // Java PICKUP_ALL: only over a slot the first click has emptied.
+    if (!shiftDown && isDoubleClick && hasCursorItem && !hasHoveredItem) {
+        reset();
+        return act2(InventoryActionKind::GatherToCursor);
     }
 
     mLastClickSec  = nowSec;
     mLastClickSlot = hoveredSlot;
-    return act;
+    mQuickMoved    = quickMove;
+    return quickMove ? act2(InventoryActionKind::QuickMoveOne) : act;
 }
 
 } // namespace javaui

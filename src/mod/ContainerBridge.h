@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include <mc/world/item/ItemStack.h>
+
 class ScreenController;
 class ContainerScreenController;
 
@@ -32,7 +34,9 @@ public:
 
     // Called from input hooks; returns true if the input was consumed by a Java shortcut.
     bool handleKeyDown(int vkCode, bool ctrlDown, bool shiftDown) noexcept;
-    bool handleMouseLeftDown(double nowSec, bool shiftDown) noexcept;
+    bool handleMouseDown(double nowSec, bool shiftDown, bool rightButton) noexcept;
+    // Middle and side buttons, as virtual keys: Java lets the hotbar, offhand and pick item bindings use them here.
+    bool handleMouseButtonDown(int vkCode) noexcept;
 
     TooltipAction getCurrentTooltip(ScreenController const* screen, TooltipData& out) const;
     bool                       isContainerOpen() const noexcept;
@@ -52,7 +56,11 @@ public:
 
 private:
     void refreshKeybinds() noexcept;
+    void activateLocked(ContainerScreenController* ctrl) noexcept; // mMutex held
     void executeActionOnController(ContainerScreenController& ctrl, InventoryShortcutAction const& act) noexcept;
+    bool quickMove(ContainerScreenController& ctrl, SlotRef const& from) noexcept;
+    void gatherToCursor(ContainerScreenController& ctrl) noexcept;
+    void cloneToCursor(ContainerScreenController& ctrl, SlotRef const& from) noexcept;
     void refreshHoveredTooltip(ContainerScreenController& ctrl) noexcept;
 
     std::array<bool, 5>     mHookInstalled{}; // enable / disable only
@@ -69,6 +77,8 @@ private:
     SlotRef                 mHoveredSlot{};
     bool                    mHasHoveredItem = false;
     bool                    mHasCursorItem  = false;
+    bool                    mCreative       = false;
+    std::optional<ItemStack> mLastQuickMoved; // Java lastQuickMoved; game thread only
     std::vector<std::string> mHoveredTooltipLines;
 
     InventoryShortcutPlanner             mPlanner;

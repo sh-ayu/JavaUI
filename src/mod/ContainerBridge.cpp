@@ -1,7 +1,9 @@
 #include "mod/ContainerBridge.h"
 
+#include "core/QuickMove.h"
 #include "mod/LLCompat.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
@@ -9,6 +11,10 @@
 
 #include <ll/api/memory/Hook.h>
 #include <ll/api/service/TargetedBedrock.h>
+#include <mc/world/containers/controllers/AutoPlaceItem.h>
+#include <mc/world/containers/models/ContainerExpandStatus.h>
+#include <mc/world/item/ItemInstance.h>
+#include <mc/world/level/GameType.h>
 
 #include <mc/client/game/ClientInstance.h>
 #include <mc/client/gui/controls/TextEditComponent.h>
@@ -20,6 +26,7 @@
 #include <mc/client/options/IOptionRegistry.h>
 #include <mc/client/player/LocalPlayer.h>
 #include <mc/deps/core/string/StringHash.h>
+#include <mc/deps/nbt/CompoundTag.h>
 #include <mc/safety/RedactableString.h>
 #include <mc/world/containers/SlotData.h>
 #include <mc/world/containers/controllers/ContainerController.h>
@@ -175,8 +182,6 @@ void ContainerBridge::refreshKeybinds() noexcept {
         offhandVk = mConfig.offhandSwapKeyVk;
     }
 
-    auto sanitize = [](int raw) noexcept -> int { return (raw > 0 && raw <= 255) ? raw : 0; };
-
     InventoryKeybinds resolved = InventoryKeybinds::defaults();
     bool              liveOk   = false;
 
@@ -200,7 +205,7 @@ void ContainerBridge::refreshKeybinds() noexcept {
                     if (llcompat::raw(km.mAction) == action) {
                         anyRecognized            = true;
                         auto const& keys         = llcompat::raw(km.mKeys);
-                        liveBinds.hotbarVks[i]   = keys.empty() ? 0 : sanitize(keys.front());
+                        liveBinds.hotbarVks[i]   = keys.empty() ? 0 : bedrockKeyToVk(keys.front());
                     }
                 }
 
@@ -209,7 +214,14 @@ void ContainerBridge::refreshKeybinds() noexcept {
                 if (llcompat::raw(dropKm.mAction) == dropAction) {
                     anyRecognized     = true;
                     auto const& keys  = llcompat::raw(dropKm.mKeys);
-                    liveBinds.dropVk  = keys.empty() ? 0 : sanitize(keys.front());
+                    liveBinds.dropVk  = keys.empty() ? 0 : bedrockKeyToVk(keys.front());
+                }
+
+                std::string const   pickAction = "key.pickItem";
+                ::Keymapping const& pickKm     = layout->getKeymappingByAction(pickAction);
+                if (llcompat::raw(pickKm.mAction) == pickAction) {
+                    auto const& keys = llcompat::raw(pickKm.mKeys);
+                    liveBinds.pickVk = keys.empty() ? 0 : bedrockKeyToVk(keys.front());
                 }
 
                 if (anyRecognized) {
@@ -233,7 +245,7 @@ void ContainerBridge::refreshKeybinds() noexcept {
         }
     }
 
-    resolved.offhandVk = sanitize(offhandVk);
+    resolved.offhandVk = bedrockKeyToVk(offhandVk);
 
     std::lock_guard lock(mMutex);
     mKeybinds = resolved;
@@ -353,18 +365,25 @@ TooltipAction ContainerBridge::getCurrentTooltip(ScreenController const* screen,
     return action;
 }
 
+// The crafting screens do not pass through the hooked onOpen, so the first hover or tick of a controller counts as well.
+// The text box of the chat never reports that it lost focus; what it left behind must not block the keys here.
+void ContainerBridge::activateLocked(ContainerScreenController* ctrl) noexcept {
+    mActiveController = ctrl;
+    mFocusedTextEdit  = nullptr;
+    mHoveredSlot      = {};
+    mHasHoveredItem   = false;
+    mHasCursorItem    = false;
+    mHoveredTooltipLines.clear();
+    mPendingActions.clear();
+    mPlanner.reset();
+}
+
 void ContainerBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept {
     if (mShutdown.load(std::memory_order_acquire) || !ctrl) return;
+    mLastQuickMoved.reset();
     {
         std::lock_guard lock(mMutex);
-        mActiveController = ctrl;
-        mFocusedTextEdit  = nullptr;
-        mHoveredSlot      = {};
-        mHasHoveredItem   = false;
-        mHasCursorItem    = false;
-        mHoveredTooltipLines.clear();
-        mPendingActions.clear();
-        mPlanner.reset();
+        activateLocked(ctrl);
     }
     refreshKeybinds();
 
@@ -380,6 +399,7 @@ void ContainerBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept
 }
 
 void ContainerBridge::onControllerLeave(ContainerScreenController* ctrl) noexcept {
+    mLastQuickMoved.reset();
     std::lock_guard lock(mMutex);
     if (mActiveController == ctrl) {
         mActiveController = nullptr;
@@ -397,7 +417,7 @@ void ContainerBridge::onSlotHovered(ContainerScreenController* ctrl, std::string
     if (mShutdown.load(std::memory_order_acquire) || !ctrl) return;
     {
         std::lock_guard lock(mMutex);
-        mActiveController = ctrl;
+        if (mActiveController != ctrl) activateLocked(ctrl);
         SlotRef next{collection, index};
         if (!(mHoveredSlot == next)) {
             mHasHoveredItem = false;
@@ -438,12 +458,20 @@ void ContainerBridge::refreshHoveredTooltip(ContainerScreenController& ctrl) noe
 
     bool                     hasCursor  = false;
     bool                     hasHovered = false;
+    bool                     creative   = false;
     std::vector<std::string> lines;
 
     try {
         auto const& cursorSlot = ContainerScreenController::mCursorSlotData();
         auto const& cursorItem = ctrl._getItemStack(llcompat::raw(cursorSlot.mCollectionName), cursorSlot.mCollectionIndex);
         hasCursor              = !cursorItem.isNull() && cursorItem.mCount > 0;
+    } catch (...) {
+    }
+
+    try {
+        if (auto ciRef = ll::service::getClientInstance()) {
+            if (auto* player = ciRef->getLocalPlayer()) creative = player->getPlayerGameType() == GameType::Creative;
+        }
     } catch (...) {
     }
 
@@ -486,6 +514,7 @@ void ContainerBridge::refreshHoveredTooltip(ContainerScreenController& ctrl) noe
     std::lock_guard lock(mMutex);
     if (mActiveController == &ctrl && mHoveredSlot == hovered) {
         mHasCursorItem       = hasCursor;
+        mCreative            = creative;
         mHasHoveredItem      = hasHovered;
         mHoveredTooltipLines = std::move(lines);
     }
@@ -495,15 +524,18 @@ void ContainerBridge::onControllerTick(ContainerScreenController* ctrl) noexcept
     if (mShutdown.load(std::memory_order_acquire) || !ctrl) return;
 
     std::vector<InventoryShortcutAction> todo;
+    bool                                 opened = false;
     {
         std::lock_guard lock(mMutex);
         if (mActiveController != ctrl) {
-            mActiveController = ctrl;
-            mHoveredSlot = {};
-            mHoveredTooltipLines.clear();
-            mHasCursorItem = mHasHoveredItem = false;
+            activateLocked(ctrl);
+            opened = true;
         }
         todo.swap(mPendingActions);
+    }
+    if (opened) {
+        mLastQuickMoved.reset();
+        refreshKeybinds();
     }
 
     for (auto const& act : todo) {
@@ -517,23 +549,198 @@ bool ContainerBridge::handleKeyDown(int vkCode, bool ctrlDown, bool shiftDown) n
     std::lock_guard lock(mMutex);
     if (!mActiveController || mFocusedTextEdit) return false; // typing: let the text box have the key
 
-    auto act = mPlanner.onKeyDown(vkCode, ctrlDown, shiftDown, mHoveredSlot, mHasHoveredItem, mHasCursorItem, mConfig, mKeybinds);
+    auto act = mPlanner.onKeyDown(vkCode, ctrlDown, shiftDown, mHoveredSlot, mHasHoveredItem, mHasCursorItem, mConfig, mKeybinds, mCreative);
     if (act.kind == InventoryActionKind::None) return false;
 
     mPendingActions.push_back(std::move(act));
     return true;
 }
 
-bool ContainerBridge::handleMouseLeftDown(double nowSec, bool shiftDown) noexcept {
+bool ContainerBridge::handleMouseButtonDown(int vkCode) noexcept {
     if (mShutdown.load(std::memory_order_acquire)) return false;
     std::lock_guard lock(mMutex);
     if (!mActiveController) return false;
 
-    auto act = mPlanner.onLeftClick(nowSec, shiftDown, mHoveredSlot, mHasHoveredItem, mHasCursorItem, mConfig);
+    auto act = mPlanner.onKeyDown(vkCode, false, false, mHoveredSlot, mHasHoveredItem, mHasCursorItem, mConfig, mKeybinds, mCreative);
     if (act.kind == InventoryActionKind::None) return false;
 
     mPendingActions.push_back(std::move(act));
     return true;
+}
+
+bool ContainerBridge::handleMouseDown(double nowSec, bool shiftDown, bool rightButton) noexcept {
+    if (mShutdown.load(std::memory_order_acquire)) return false;
+    std::lock_guard lock(mMutex);
+    if (!mActiveController) return false;
+
+    auto act = mPlanner.onLeftClick(nowSec, shiftDown, mHoveredSlot, mHasHoveredItem, mHasCursorItem, mConfig, rightButton);
+    if (act.kind == InventoryActionKind::None) return false;
+
+    mPendingActions.push_back(std::move(act));
+    return true;
+}
+
+namespace {
+
+bool holds(ItemStackBase const& item) { return !item.isNull() && item.mCount > 0; }
+
+// Java ItemStack.isSameItemSameComponents.
+bool sameStack(ItemStackBase const& a, ItemStackBase const& b) {
+    return holds(a) && holds(b) && a.getRawNameId() == b.getRawNameId() && a.getDamageValue() == b.getDamageValue()
+        && a.hasSameAuxValue(b) && a.hasSameUserData(b);
+}
+
+std::shared_ptr<ContainerModel> modelOf(ContainerManagerController& mgr, std::string const& collection) {
+    auto const& containers = llcompat::raw(mgr.mContainers);
+    auto const  it         = containers.find(collection);
+    if (it == containers.end() || !it->second) return nullptr;
+    return static_cast<std::weak_ptr<ContainerModel> const&>(it->second->mContainerModel).lock();
+}
+
+int collectionSize(ContainerManagerController& mgr, std::string const& collection) {
+    auto const model = modelOf(mgr, collection);
+    return model ? model->getContainerSize() : 0;
+}
+
+// Java SWAP. Bedrock's handleSwap refuses an empty slot, so that case is a plain move.
+void swapSlots(ContainerScreenController& ctrl, ContainerManagerController& mgr, SlotRef const& a, SlotRef const& b) {
+    // Not every screen has every collection (a chest has no offhand slot), and Bedrock crashes on one it cannot find.
+    for (auto const* slot : {&a, &b}) {
+        if (slot->index < 0 || slot->index >= collectionSize(mgr, slot->collection)) return;
+    }
+    auto const&    itemA = ctrl._getItemStack(a.collection, a.index);
+    auto const&    itemB = ctrl._getItemStack(b.collection, b.index);
+    SlotData const slotA(a.collection, a.index);
+    SlotData const slotB(b.collection, b.index);
+    if (holds(itemA) && holds(itemB)) mgr.handleSwap(slotA, slotB);
+    else if (holds(itemA)) mgr.handleTakeAmount(slotB, static_cast<int>(itemA.mCount), slotA);
+    else if (holds(itemB)) mgr.handleTakeAmount(slotA, static_cast<int>(itemB.mCount), slotB);
+}
+
+} // namespace
+
+bool ContainerBridge::quickMove(ContainerScreenController& ctrl, SlotRef const& from) noexcept {
+    try {
+        auto mgr = ctrl.mContainerManagerController.get();
+        if (!mgr) return false;
+        ItemStack const item = ctrl._getItemStack(from.collection, from.index);
+        if (!holds(item)) return false;
+
+        QuickMoveScreen screen;
+        screen.storage       = collectionSize(*mgr, "container_items") > 0;
+        screen.craftingTable = collectionSize(*mgr, "crafting_input_items") == 9;
+        if (auto const* order = ctrl.tryGetAutoPlaceOrder(from.collection); order && screen.storage) {
+            screen.storageOnly = true;
+            for (auto const& entry : *order) {
+                std::string const& to = llcompat::raw(entry.collection);
+                if (to != "container_items" && to != "hotbar_items" && to != "inventory_items") screen.storageOnly = false;
+            }
+        }
+
+        auto const             route = quickMoveRoute(from.collection, screen);
+        std::vector<SlotRef>   slots;
+        std::vector<StackView> views;
+        for (auto const& leg : route) {
+            int const size = collectionSize(*mgr, leg.collection);
+            for (int i = 0; i < size; ++i) {
+                int const   index = leg.reverse ? size - 1 - i : i;
+                auto const& stack = ctrl._getItemStack(leg.collection, index);
+                slots.push_back({leg.collection, index});
+                views.push_back({holds(stack) ? static_cast<int>(stack.mCount) : 0, sameStack(stack, item)});
+            }
+        }
+        bool moved = false;
+        for (auto const& move : planQuickMove(static_cast<int>(item.mCount), item.getMaxStackSize(), views)) {
+            auto const& to = slots[static_cast<size_t>(move.index)];
+            bool const  ok = mgr->handleTakeAmount(
+                SlotData(to.collection, to.index),
+                move.amount,
+                SlotData(from.collection, from.index)
+            );
+            moved = moved || ok;
+        }
+        // Storage that is full or refuses the item: Java leaves the item where it is.
+        if (moved || (screen.storageOnly && !route.empty())) return moved;
+        ctrl._handleAutoPlace(static_cast<int>(item.mCount), from.collection, from.index);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void ContainerBridge::gatherToCursor(ContainerScreenController& ctrl) noexcept {
+    try {
+        auto mgr = ctrl.mContainerManagerController.get();
+        if (!mgr) return;
+        auto const&     cursorSlot = ContainerScreenController::mCursorSlotData();
+        ItemStack const cursor = ctrl._getItemStack(llcompat::raw(cursorSlot.mCollectionName), cursorSlot.mCollectionIndex);
+        if (!holds(cursor)) return;
+
+        std::vector<std::pair<int, std::string>> collections;
+        for (auto const& [name, controller] : llcompat::raw(mgr->mContainers)) {
+            if (int const rank = gatherRank(name); controller && rank >= 0) collections.emplace_back(rank, name);
+        }
+        std::sort(collections.begin(), collections.end());
+
+        std::vector<SlotRef>   slots;
+        std::vector<StackView> views;
+        for (auto const& [rank, name] : collections) {
+            int const size = collectionSize(*mgr, name);
+            for (int i = 0; i < size; ++i) {
+                auto const& stack = ctrl._getItemStack(name, i);
+                slots.push_back({name, i});
+                views.push_back({holds(stack) ? static_cast<int>(stack.mCount) : 0, sameStack(stack, cursor)});
+            }
+        }
+        for (auto const& take : planGather(static_cast<int>(cursor.mCount), cursor.getMaxStackSize(), views)) {
+            auto const& from = slots[static_cast<size_t>(take.index)];
+            // Not the manager's handleTakeAmount: the count drawn at the cursor belongs to the screen controller.
+            ctrl._handleTakeAmount(take.amount, from.collection, from.index);
+        }
+    } catch (...) {
+    }
+}
+
+void ContainerBridge::cloneToCursor(ContainerScreenController& ctrl, SlotRef const& from) noexcept {
+    try {
+        auto mgr = ctrl.mContainerManagerController.get();
+        if (!mgr) return;
+        // Over the creative grid itself, a click already takes a full stack.
+        if (auto const model = modelOf(*mgr, from.collection); model && model->isItemInstanceBased()) {
+            if (model->getItemExpandStatus(from.index) != ContainerExpandStatus::Contracted
+                && model->getItemExpandStatus(from.index) != ContainerExpandStatus::Expanded) {
+                ctrl._handleTakeAll(from.collection, from.index);
+            }
+            return;
+        }
+        ItemStack const item = ctrl._getItemStack(from.collection, from.index);
+        if (!holds(item)) return;
+
+        // Only the creative grid can hand out new items, so the same item is taken from there. Its search list holds
+        // every item, including those of closed groups.
+        // A new tool may carry {Damage: 0}, which the grid's own does not.
+        auto const& data       = llcompat::raw(item.mUserData);
+        bool const  unusedTool = data && item.getDamageValue() == 0 && data->mTags.size() == 1 && data->contains("Damage");
+        auto const  same       = [&](ItemInstance const& entry) {
+            return !entry.isNull() && entry.getRawNameId() == item.getRawNameId()
+                && entry.getDamageValue() == item.getDamageValue() && entry.hasSameAuxValue(item)
+                && (entry.hasSameUserData(item) || (unusedTool && !llcompat::raw(entry.mUserData)));
+        };
+        for (auto const& [name, controller] : llcompat::raw(mgr->mContainers)) {
+            if (!controller || !name.starts_with("recipe_")) continue;
+            auto const model = modelOf(*mgr, name);
+            if (!model || !model->isItemInstanceBased()) continue;
+            int const size = model->getContainerSize();
+            for (int i = 0; i < size; ++i) {
+                auto const status = model->getItemExpandStatus(i);
+                if (status == ContainerExpandStatus::Contracted || status == ContainerExpandStatus::Expanded) continue;
+                if (!same(model->getItemInstance(i))) continue;
+                ctrl._handleTakeAll(name, i);
+                return;
+            }
+        }
+    } catch (...) {
+    }
 }
 
 void ContainerBridge::executeActionOnController(
@@ -542,22 +749,24 @@ void ContainerBridge::executeActionOnController(
 ) noexcept {
     try {
         auto mgr = ctrl.mContainerManagerController.get();
-        if (!mgr || !act.targetSlot.valid() || !isShortcutCollection(act.targetSlot.collection)) return;
-        bool const isSwap = act.kind == InventoryActionKind::SwapWithHotbar || act.kind == InventoryActionKind::SwapWithOffhand;
-        if (isSwap && !isSwapTargetCollection(act.targetSlot.collection)) return;
+        if (!mgr || !act.targetSlot.valid()) return;
+        if (act.kind != InventoryActionKind::CloneToCursor && !isShortcutCollection(act.targetSlot.collection)) return;
 
         switch (act.kind) {
         case InventoryActionKind::SwapWithHotbar: {
             if (act.hotbarSlot < 0 || act.hotbarSlot > 8) return;
-            SlotData src(act.targetSlot.collection, act.targetSlot.index);
-            SlotData dst("hotbar_items", act.hotbarSlot);
-            mgr->handleSwap(src, dst);
+            if (!isSwapTargetCollection(act.targetSlot.collection)) {
+                // Java takes a result into an empty hotbar slot only. Bedrock would also add it to a matching stack.
+                if (holds(ctrl._getItemStack("hotbar_items", act.hotbarSlot))) return;
+                (void)ctrl._onHotbarSlotHotkeyUsed(SlotData("hotbar_items", act.hotbarSlot));
+                break;
+            }
+            swapSlots(ctrl, *mgr, act.targetSlot, SlotRef{"hotbar_items", act.hotbarSlot});
             break;
         }
         case InventoryActionKind::SwapWithOffhand: {
-            SlotData src(act.targetSlot.collection, act.targetSlot.index);
-            SlotData dst("offhand_items", 0);
-            mgr->handleSwap(src, dst);
+            if (!isSwapTargetCollection(act.targetSlot.collection)) return;
+            swapSlots(ctrl, *mgr, act.targetSlot, SlotRef{"offhand_items", 0});
             break;
         }
         case InventoryActionKind::DropOne: {
@@ -571,28 +780,40 @@ void ContainerBridge::executeActionOnController(
             break;
         }
         case InventoryActionKind::GatherToCursor: {
-            ctrl._handleAddAllToCursor(act.targetSlot.collection, act.targetSlot.index);
+            gatherToCursor(ctrl);
+            break;
+        }
+        case InventoryActionKind::QuickMoveOne: {
+            auto const& item = ctrl._getItemStack(act.targetSlot.collection, act.targetSlot.index);
+            if (!holds(item)) return;
+            mLastQuickMoved = item;
+            quickMove(ctrl, act.targetSlot);
+            break;
+        }
+        case InventoryActionKind::CloneToCursor: {
+            cloneToCursor(ctrl, act.targetSlot);
             break;
         }
         case InventoryActionKind::BulkQuickMoveSame: {
             // Move all matching items within the same container collection via official auto-place.
             auto const& targetItem = ctrl._getItemStack(act.targetSlot.collection, act.targetSlot.index);
-            if (targetItem.isNull() || targetItem.mCount == 0) return;
+            bool const  empty      = !holds(targetItem);
+            if (empty && !mLastQuickMoved) return;
             // A copy: the slot is emptied on the way. Java compares the components as well (enchantments, name).
-            ItemStack const want = targetItem;
+            ItemStack const want = empty ? *mLastQuickMoved : targetItem;
 
-            auto const& containers = llcompat::raw(mgr->mContainers);
-            auto        it         = containers.find(act.targetSlot.collection);
-            if (it == containers.end() || !it->second) return;
-            auto model = static_cast<std::weak_ptr<ContainerModel> const&>(it->second->mContainerModel).lock();
-            if (!model) return;
-            int const size = model->getContainerSize();
-            for (int i = 0; i < size; ++i) {
-                auto const& cur = ctrl._getItemStack(act.targetSlot.collection, i);
-                if (!cur.isNull() && cur.mCount > 0 && cur.getRawNameId() == want.getRawNameId()
-                    && cur.getDamageValue() == want.getDamageValue() && cur.hasSameUserData(want)) {
-                    ctrl._handleAutoPlace(static_cast<int>(cur.mCount), act.targetSlot.collection, i);
+            auto const moveAll = [&](std::string const& collection) {
+                int const size = collectionSize(*mgr, collection);
+                for (int i = 0; i < size; ++i) {
+                    if (sameStack(ctrl._getItemStack(collection, i), want)) quickMove(ctrl, SlotRef{collection, i});
                 }
+            };
+            // Java goes through the slots of one Container: the player's inventory and hotbar are the same one.
+            if (act.targetSlot.collection == "inventory_items" || act.targetSlot.collection == "hotbar_items") {
+                moveAll("inventory_items");
+                moveAll("hotbar_items");
+            } else {
+                moveAll(act.targetSlot.collection);
             }
             break;
         }

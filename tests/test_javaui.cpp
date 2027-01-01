@@ -7,6 +7,7 @@
 #include "core/HudModel.h"
 #include "core/HudControlCache.h"
 #include "core/InventoryActions.h"
+#include "core/QuickMove.h"
 #include "core/JavaTheme.h"
 #include "core/JavaUIConfig.h"
 #include "core/TransitionCover.h"
@@ -563,9 +564,9 @@ void testOfficialJavaInventoryShortcuts() {
         (void)clickPlanner.onLeftClick(1.00, false, creative, true, true, cfg);
         assert(clickPlanner.onLeftClick(1.10, false, creative, true, true, cfg).kind == InventoryActionKind::None);
         assert(clickPlanner.onLeftClick(1.20, true, creative, true, true, cfg).kind == InventoryActionKind::None);
-        // Result slots: no swap (and the hotbar key must not fall through to drop).
+        // Result slots: a hotbar key takes the result, nothing else happens to them.
         SlotRef const result{"crafting_output_items", 0};
-        assert(planner.onKeyDown('2', false, false, result, true, false, cfg).kind == InventoryActionKind::None);
+        assert(planner.onKeyDown('2', false, false, result, true, false, cfg).kind == InventoryActionKind::SwapWithHotbar);
         assert(planner.onKeyDown('F', false, false, result, true, false, cfg).kind == InventoryActionKind::None);
         assert(isShortcutCollection("inventory_items") && isSwapTargetCollection("container_items"));
         assert(!isShortcutCollection("recipe_book") && !isSwapTargetCollection("anvil_result_items"));
@@ -591,9 +592,50 @@ void testOfficialJavaInventoryShortcuts() {
     auto c2 = planner.onLeftClick(1.15, false, invSlot, false, true, cfg);
     assert(c2.kind == InventoryActionKind::GatherToCursor);
 
-    // Shift + click while holding item on cursor -> bulk quick move matching items
-    auto bulk = planner.onLeftClick(2.00, true, invSlot, true, true, cfg);
-    assert(bulk.kind == InventoryActionKind::BulkQuickMoveSame);
+    // Java's window is 250 ms; an item still in the slot means there is nothing to gather.
+    (void)planner.onLeftClick(1.50, false, invSlot, false, true, cfg);
+    assert(planner.onLeftClick(1.76, false, invSlot, false, true, cfg).kind == InventoryActionKind::None);
+    assert(planner.onLeftClick(1.80, false, invSlot, true, true, cfg).kind == InventoryActionKind::None);
+    planner.reset();
+
+    // Shift + click while the cursor holds an item: this slot only. The second click of a double-click: all of them,
+    // although the first one has emptied the slot.
+    assert(planner.onLeftClick(2.00, true, invSlot, true, true, cfg).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(2.15, true, invSlot, false, true, cfg).kind == InventoryActionKind::BulkQuickMoveSame);
+    assert(planner.onLeftClick(3.00, true, invSlot, true, true, cfg).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(3.30, true, invSlot, true, true, cfg).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(3.40, true, hotSlot, true, true, cfg).kind == InventoryActionKind::QuickMoveOne);
+    planner.reset();
+    // Empty cursor: the second click moves the rest only if the slot still has an item.
+    assert(planner.onLeftClick(4.00, true, invSlot, true, false, cfg).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(4.10, true, invSlot, false, false, cfg).kind == InventoryActionKind::None);
+    assert(planner.onLeftClick(4.20, true, invSlot, true, false, cfg).kind == InventoryActionKind::BulkQuickMoveSame);
+    // Result slots are left to Bedrock; the right button moves as well, without double-clicks.
+    assert(planner.onLeftClick(5.00, true, SlotRef{"crafting_output_items", 0}, true, false, cfg).kind == InventoryActionKind::None);
+    assert(planner.onLeftClick(6.00, true, invSlot, true, false, cfg, true).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(6.10, true, invSlot, true, false, cfg, true).kind == InventoryActionKind::QuickMoveOne);
+    assert(planner.onLeftClick(6.20, false, invSlot, true, false, cfg, true).kind == InventoryActionKind::None);
+
+    // Mouse buttons in key bindings (MouseAction button - 100).
+    assert(bedrockKeyToVk(-97) == 0x04 && bedrockKeyToVk(-95) == 0x05 && bedrockKeyToVk(-94) == 0x06);
+    assert(bedrockKeyToVk(-99) == 0 && bedrockKeyToVk(-98) == 0 && bedrockKeyToVk(0) == 0 && bedrockKeyToVk('Q') == 'Q');
+    {
+        InventoryKeybinds mouse = InventoryKeybinds::defaults();
+        assert(parseOptionsTxtKeybindsText("keyboard_type_0_key.hotbar.4:-95\nkeyboard_type_0_key.drop:-94\n"
+                                           "keyboard_type_0_key.pickItem:-97\n", mouse));
+        auto const side = planner.onKeyDown(0x05, false, false, invSlot, true, false, cfg, mouse);
+        assert(side.kind == InventoryActionKind::SwapWithHotbar && side.hotbarSlot == 3);
+        assert(planner.onKeyDown(0x06, false, false, invSlot, true, false, cfg, mouse).kind == InventoryActionKind::None);
+        // Pick item: creative, empty cursor, a slot with an item (the creative grid as well).
+        auto pick = [&](SlotRef const& slot, bool item, bool cursor, bool creative) {
+            return planner.onKeyDown(0x04, false, false, slot, item, cursor, cfg, mouse, creative).kind;
+        };
+        assert(pick(invSlot, true, false, true) == InventoryActionKind::CloneToCursor);
+        assert(pick(SlotRef{"recipe_book", 4}, true, false, true) == InventoryActionKind::CloneToCursor);
+        assert(pick(invSlot, true, false, false) == InventoryActionKind::None);
+        assert(pick(invSlot, false, false, true) == InventoryActionKind::None);
+        assert(pick(invSlot, true, true, true) == InventoryActionKind::None);
+    }
 
     // Custom Bedrock keybinds parsed from options.txt (Q=hotbar.5, F=hotbar.4, G=drop)
     // keyboard_type_0_ must take precedence over keyboard_type_1_ even when type_1 appears later.
@@ -656,6 +698,40 @@ void testOfficialJavaInventoryShortcuts() {
     // Disabled config returns None
     cfg.shortcutsEnabled = false;
     assert(planner.onKeyDown('1', false, false, invSlot, true, false, cfg).kind == InventoryActionKind::None);
+}
+
+void testQuickMoveRules() {
+    using Route = std::vector<QuickMoveLeg>;
+    using Moves = std::vector<StackMove>;
+    QuickMoveScreen const inventory{}, chest{true, true, false}, horse{true, false, false}, table{false, false, true};
+    assert((quickMoveRoute("container_items", chest) == Route{{"hotbar_items", true}, {"inventory_items", true}}));
+    assert((quickMoveRoute("hotbar_items", chest) == Route{{"container_items", false}}));
+    assert(quickMoveRoute("inventory_items", horse).empty() && quickMoveRoute("inventory_items", inventory).empty());
+    assert((quickMoveRoute("inventory_items", table) == Route{{"crafting_input_items", false}}));
+    assert((quickMoveRoute("armor_items", inventory) == Route{{"inventory_items", false}, {"hotbar_items", false}}));
+    assert(quickMoveRoute("loom_input_items", inventory).front().collection == "inventory_items");
+    assert((quickMoveRoute("brewing_result_items", inventory) == Route{{"hotbar_items", true}, {"inventory_items", true}}));
+    for (char const* native : {"loom_result_items", "trade2_result_item", "furnace_output_items", "modded_items"}) {
+        assert(quickMoveRoute(native, inventory).empty());
+    }
+
+    // Matching stacks first, then one empty slot.
+    std::vector<StackView> const slots{{0, false}, {60, true}, {5, false}, {64, true}, {0, false}};
+    assert((planQuickMove(10, 64, slots) == Moves{{1, 4}, {0, 6}}));
+    assert((planQuickMove(3, 64, slots) == Moves{{1, 3}}));
+    assert((planQuickMove(1, 1, {{1, true}, {0, false}}) == Moves{{1, 1}}));
+    assert(planQuickMove(5, 64, {{64, true}, {1, false}}).empty());
+
+    // Partial stacks before full ones, never past a full cursor.
+    assert((planGather(61, 64, {{64, true}, {1, true}, {1, false}, {1, true}}) == Moves{{1, 1}, {3, 1}, {0, 1}}));
+    assert(planGather(64, 64, {{1, true}}).empty());
+
+    assert(gatherRank("crafting_input_items") < gatherRank("container_items"));
+    assert(gatherRank("container_items") < gatherRank("inventory_items"));
+    assert(gatherRank("inventory_items") < gatherRank("hotbar_items"));
+    for (char const* no : {"cursor_items", "combined_hotbar_and_inventory_items", "crafting_output_items", "recipe_search"}) {
+        assert(gatherRank(no) < 0);
+    }
 }
 
 void testMenuRouterScreensAndStyleSwitch() {
@@ -2119,6 +2195,7 @@ int main(int argc, char** argv) {
     testTooltipLayoutAndRender();
     testJavaScreenRules();
     testOfficialJavaInventoryShortcuts();
+    testQuickMoveRules();
     testMenuRouterScreensAndStyleSwitch();
     testTextEditing();
     testFlatWorld();
@@ -2133,6 +2210,6 @@ int main(int argc, char** argv) {
     testWorldScanCancellation();
     testHudControlCache();
     testJoinDialogs();
-    std::cout << "All JavaUI unit tests passed (23/23 suites)." << std::endl;
+    std::cout << "All JavaUI unit tests passed (24/24 suites)." << std::endl;
     return 0;
 }

@@ -1,5 +1,39 @@
 # JavaUI
 
+## v1.1.2
+
+### Changed
+
+- Inventory clicks follow Java Edition 26.3:
+  - Shift+click while holding an item moves that slot only; Shift+double-click moves every slot with the same item. Shift+right-click moves a slot too.
+  - Shift+click from a chest fills the hotbar from its right end. Into a full chest, nothing moves. At a crafting table, items go to the grid. Armor taken off goes to the inventory first.
+  - A hotbar key over a crafting result works only if that hotbar slot is empty.
+- The pick block button puts a full stack of the item under the cursor on the cursor, in the creative inventory.
+- Hotbar and offhand keys bound to the middle or side mouse buttons work in containers.
+
+### Fixed
+
+- Hotbar keys and the offhand key did nothing when one of the two slots was empty. The offhand key works in the inventory screen only: Bedrock's other container screens have no offhand slot.
+- Double-clicking did not gather matching items.
+- JavaUI's inventory keys did nothing in the first inventory opened after using the chat.
+
+### 日本語
+
+**変更**
+
+- インベントリのクリック操作を Java 版 26.3 に合わせました。
+  - アイテムを持って Shift+クリックすると、そのスロットだけを移動します。Shift+ダブルクリックで、同じアイテムをすべて移動します。Shift+右クリックでも移動します。
+  - チェストからの Shift+クリックは、ホットバーの右端から入ります。チェストが満杯なら何も移動しません。作業台では作業枠に入ります。外した防具は、先に持ち物欄に入ります。
+  - 完成品の上でホットバーのキーを押すと、そのホットバー枠が空のときだけ取り出します。
+- クリエイティブのインベントリで「ブロック選択」ボタンを押すと、カーソルの下のアイテムを1スタック複製します。
+- ホイールボタンやサイドボタンに割り当てたホットバー・オフハンドのキーが、コンテナ画面でも使えます。
+
+**修正**
+
+- 入れ替える2つのスロットの片方が空だと、ホットバーのキーとオフハンドのキーが効きませんでした。オフハンドのキーが使えるのは持ち物画面だけです（統合版のほかのコンテナ画面にはオフハンド枠がありません）。
+- ダブルクリックで同じアイテムが集まりませんでした。
+- チャットを使った後に最初に開いたインベントリで、JavaUI のキー操作が効きませんでした。
+
 ## v1.1.1
 
 ### Fixed

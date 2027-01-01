@@ -4558,13 +4558,24 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
                 double const nowSec   = steadyNowSec();
 
                 // Container double-click / Shift+click shortcuts
-                if (ContainerBridge::instance().isContainerOpen() && actionId == MouseAction::ActionLeft && isDown) {
+                if (ContainerBridge::instance().isContainerOpen() && (actionId == MouseAction::ActionLeft || actionId == MouseAction::ActionRight) && isDown) {
                     if (!isAnotherProcessForeground()) {
                         bool const shft = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-                        if (ContainerBridge::instance().handleMouseLeftDown(nowSec, shft)) {
+                        if (ContainerBridge::instance().handleMouseDown(nowSec, shft, actionId == MouseAction::ActionRight)) {
                             ev.cancel();
                             return;
                         }
+                    }
+                }
+
+                if (isDown && ContainerBridge::instance().isContainerOpen() && !isAnotherProcessForeground()) {
+                    int const vk = actionId == MouseAction::ActionMiddle ? VK_MBUTTON
+                                 : actionId == MouseAction::ActionX1     ? VK_XBUTTON1
+                                 : actionId == MouseAction::ActionX2     ? VK_XBUTTON2
+                                                                         : 0;
+                    if (vk != 0 && ContainerBridge::instance().handleMouseButtonDown(vk)) {
+                        ev.cancel();
+                        return;
                     }
                 }
 
@@ -4880,7 +4891,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     );
 
     self.getLogger().info(
-        "JavaUI v1.1.1 enabled (style={}, pack={}, mercury={}).",
+        "JavaUI v1.1.2 enabled (style={}, pack={}, mercury={}).",
         toString(initCfg.uiStyle),
         PackPinner::instance().statusSummary(),
         mMercuryDetected.load(std::memory_order_acquire) ? "deferred" : "none"

@@ -79,7 +79,7 @@ struct LiveMenuContext {
     std::string        disconnectBody;
     bool               deathHardcore   = false;
     double             deathElapsedSec = 0.0; // time since the death screen opened (Java: buttons after 1s)
-    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.1.1)";
+    std::string        versionLabel = "Minecraft 1.26.60 (JavaUI 1.1.2)";
     // Bedrock's own square 24x24 settings icons from its installed new UI (data/gui/dist/hbui/assets), as UTF-8
     // file paths; empty when not found (JavaUI's pixel drawings are used then).
     std::string        languageIconPath;
