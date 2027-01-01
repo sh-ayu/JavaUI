@@ -4891,7 +4891,7 @@ bool JavaUIMod::enable(ll::mod::NativeMod& self) noexcept {
     );
 
     self.getLogger().info(
-        "JavaUI v1.1.2 enabled (style={}, pack={}, mercury={}).",
+        "JavaUI v1.1.3 enabled (style={}, pack={}, mercury={}).",
         toString(initCfg.uiStyle),
         PackPinner::instance().statusSummary(),
         mMercuryDetected.load(std::memory_order_acquire) ? "deferred" : "none"

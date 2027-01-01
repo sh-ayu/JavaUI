@@ -104,6 +104,10 @@ void drawFormattedText(
     bool             shadow = true
 );
 
+// Java StringWidget#setMaxWidth (TextOverflow.CLAMPED): text wider than `maxWidth` is cut and ends in "...".
+// §-codes take no width and are never cut in half.
+std::string clampWithEllipsis(IRenderer& r, std::string_view text, float maxWidth);
+
 // Java Font.split for §-formatted text: breaks on '\n' and wraps words to `maxWidth`, carrying the active
 // § codes onto continuation lines. A word wider than maxWidth (CJK text has no spaces) is cut between
 // characters, never inside a UTF-8 sequence or a "§x" code.

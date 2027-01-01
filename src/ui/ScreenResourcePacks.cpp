@@ -38,22 +38,6 @@ void drawBoldUnderlinedCentered(IRenderer& r, float centerX, float y, std::strin
     r.fillRect(Rect::xywh(x, y + 9.0f, tw, 1.0f), kWhite);
 }
 
-// Java StringWidget#setMaxWidth (TextOverflow.CLAMPED): text wider than `maxWidth` is cut and ends in "...".
-std::string clampWithEllipsis(IRenderer& r, std::string_view text, float maxWidth) {
-    if (r.measureText(text, 1.0f) <= maxWidth) return std::string(text);
-    float const dots = r.measureText("...", 1.0f);
-    size_t      end  = 0;
-    size_t      i    = 0;
-    while (i < text.size()) {
-        size_t next = i + 1;
-        while (next < text.size() && (static_cast<unsigned char>(text[next]) & 0xC0) == 0x80) ++next;
-        if (r.measureText(text.substr(0, next), 1.0f) + dots > maxWidth) break;
-        end = next;
-        i   = next;
-    }
-    return std::string(text.substr(0, end)) + "...";
-}
-
 void drawSelectionOutline(IRenderer& r, Rect const& row, bool focused) {
     // Java AbstractSelectionList#renderSelection: white outline when the list has focus, grey otherwise.
     r.fillRect(row, focused ? kWhite : Color::fromHex(0x808080));

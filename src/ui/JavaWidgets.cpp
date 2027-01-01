@@ -457,6 +457,46 @@ namespace {
 
 constexpr std::string_view kSection = "\xC2\xA7"; // UTF-8 '§'
 
+float formattedWidth(IRenderer& r, std::string_view text) {
+    if (text.find(kSection) == std::string_view::npos) return r.measureText(text, 1.0f);
+    float width = 0.0f;
+    for (auto const& span : parseMcFormattedText(text, Color())) width += r.measureText(span.text, 1.0f);
+    return width;
+}
+
+size_t nextCodepoint(std::string_view text, size_t i) {
+    ++i;
+    while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xC0) == 0x80) ++i;
+    return i;
+}
+
+} // namespace
+
+std::string clampWithEllipsis(IRenderer& r, std::string_view text, float maxWidth) {
+    if (formattedWidth(r, text) <= maxWidth) return std::string(text);
+    float const         room = maxWidth - r.measureText("...", 1.0f);
+    std::vector<size_t> cuts{0}; // where the text may end
+    for (size_t i = 0; i < text.size();) {
+        bool const code = text.substr(i, kSection.size()) == kSection;
+        i               = nextCodepoint(text, i);
+        if (code && i < text.size()) i = nextCodepoint(text, i); // § and its letter stay together
+        cuts.push_back(i);
+    }
+    // The last cut that still fits. Called every frame, so few measurements.
+    size_t lo = 0, hi = cuts.size() - 1;
+    while (lo < hi) {
+        size_t const mid = (lo + hi + 1) / 2;
+        if (formattedWidth(r, text.substr(0, cuts[mid])) <= room) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return std::string(text.substr(0, cuts[lo])) + "...";
+}
+
+namespace {
+
 // Visible text of a §-formatted run, plus the § codes it leaves active (reset by §r).
 std::string stripFormatCodes(std::string_view s, std::string* activeCodes) {
     std::string out;

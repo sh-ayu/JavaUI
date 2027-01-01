@@ -1,10 +1,10 @@
 format = 4
 id = "github.com/sh-ayu/JavaUI"
-version = "1.1.2"
+version = "1.1.3"
 
 [info]
 name = "JavaUI"
-description = "Java-style menus, world creation, HUD, player list and inventory controls for Minecraft Bedrock on Windows."
+description = "Java-style menus, world creation, HUD, player list and inventory controls for Minecraft Bedrock on Windows, and Java-style touch menus on Android."
 tags = ["visual", "utility"]
 logo = "https://raw.githubusercontent.com/sh-ayu/JavaUI/main/assets/icon.png"
 
@@ -20,3 +20,15 @@ preserve = ["mods/JavaUI/config/", "mods/JavaUI/data/"]
 type = "zip"
 urls = ["https://{{id}}/releases/download/v{{version}}/JavaUI-client-windows-x64.zip"]
 place = [{ src = "JavaUI/", dest = "mods/JavaUI/" }]
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+preserve = ["mods/JavaUI/config/"]
+
+[variants."".deps]
+"github.com/LiteLDev/minecraft" = "1.26.71"
+
+[[variants."".assets]]
+type = "mcmod"
+urls = ["https://{{id}}/releases/download/v{{version}}/JavaUI-client-android-arm64.mcmod"]

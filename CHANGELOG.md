@@ -1,5 +1,23 @@
 # JavaUI
 
+## v1.1.3
+
+### Fixed
+
+- World list (Windows and Android): a world name, folder name or info line that does not fit now ends in "...", like Java Edition.
+- Android: joining a server no longer stays on the connecting screen while Bedrock waits for an answer in one of its own dialogs.
+- Android: parts of Bedrock's loading screen hidden by JavaUI are shown again when the screen changes.
+
+The Android package now has the same version number as the Windows version.
+
+### 修正
+
+- ワールド一覧（Windows 版・Android 版）: ワールド名、フォルダー名、情報の行が入りきらないとき、Java 版と同じように「...」で省略します。
+- Android 版: サーバー接続中に統合版の確認画面が隠れ、接続中のまま進まなくなることがある不具合を直しました。
+- Android 版: JavaUI が隠した統合版の読み込み画面の部品を、画面の切り替え時に元に戻します。
+
+Android 版のバージョン番号を Windows 版にそろえました。
+
 ## v1.1.2
 
 ### Changed

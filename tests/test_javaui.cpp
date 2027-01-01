@@ -1832,6 +1832,41 @@ void testReviewFixes() {
     router.openScreen(MenuScreenId::Worlds);
     router.setWorlds(worlds);
     { MockRenderer r; frame(r); assert(clickLabel(router, r, "Alpha", ctx, 1.0)); }
+
+    // Rows longer than the list end in "..." and stay inside the row; short ones are not touched.
+    {
+        auto longWorlds            = worlds;
+        longWorlds[0].name         = std::string(30, 'N') + "\xE4\xB8\x96\xE7\x95\x8C" + std::string(30, 'n');
+        longWorlds[0].levelId      = std::string(80, 'i');
+        longWorlds[0].commands     = true;
+        longWorlds[0].experimental = true;
+        longWorlds[0].version      = "1.26.71";
+        router.setWorlds(longWorlds);
+        MockRenderer r;
+        frame(r);
+        auto rowText = [&](std::string_view start) {
+            for (size_t i = 0; i < r.texts.size(); ++i) {
+                if (r.texts[i].starts_with(start)) {
+                    assert(r.measureText(r.texts[i], 1.0f) <= r.textRects[i].width());
+                    return r.texts[i];
+                }
+            }
+            return std::string();
+        };
+        assert(rowText("NNN").ends_with("...") && rowText("iii").ends_with("..."));
+        assert(rowText("Beta") == "Beta");
+        router.setWorlds(worlds);
+    }
+    {
+        MockRenderer r; // 6 per byte
+        assert(clampWithEllipsis(r, "abcdef", 36.0f) == "abcdef");
+        assert(clampWithEllipsis(r, "abcdefg", 36.0f) == "abc...");
+        assert(clampWithEllipsis(r, "a\xE4\xB8\x96" "b", 24.0f) == "a..."); // not in the middle of a character
+        assert(clampWithEllipsis(r, "ab\xC2\xA7" "ecd", 24.0f) == "ab\xC2\xA7" "ecd"); // codes take no width
+        std::string const cut = clampWithEllipsis(r, "ab\xC2\xA7" "ecdefgh", 30.0f);
+        assert(cut == "ab\xC2\xA7" "e...");
+        assert(clampWithEllipsis(r, "abcdef", 6.0f) == "...");
+    }
     for (char c : std::string("zzz")) {
         MockRenderer r;
         frame(r);

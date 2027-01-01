@@ -106,17 +106,18 @@ void MenuRouter::renderWorlds(
             drawJoinArrowOverlay(r, iconRect, iconRect.contains(ptr.x, ptr.y));
         }
 
+        // Java WorldListEntry: each of the three lines is a StringWidget clamped to the row.
         float const tx = rowLeft + 35.0f;
         float const tw = std::max(8.0f, rowLeft + rowW - 4.0f - tx);
-        r.drawText(Rect::xywh(tx, y + 1.0f, tw, 9.0f), we.name, kTitleWhite, 1.0f, TextAlign::Left, true);
+        r.drawText(Rect::xywh(tx, y + 1.0f, tw, 9.0f), clampWithEllipsis(r, we.name, tw), kTitleWhite, 1.0f, TextAlign::Left, true);
 
         std::string line2       = we.levelId;
         std::string const stamp = WorldScanner::formatJavaShortDateTime(we.lastPlayedUnix);
         if (!stamp.empty()) line2 += " (" + stamp + ")";
-        r.drawText(Rect::xywh(tx, y + 12.0f, tw, 9.0f), line2, kGrayText, 1.0f, TextAlign::Left, true);
+        r.drawText(Rect::xywh(tx, y + 12.0f, tw, 9.0f), clampWithEllipsis(r, line2, tw), kGrayText, 1.0f, TextAlign::Left, true);
         // Java LevelSummary#createInfo: "Hardcore Mode" in 0xFF0000 or the game mode, then ", Commands",
         // ", Experimental" (yellow) and ", Version: x", all 0x808080 otherwise.
-        std::string const mode  = WorldScanner::gameModeLabel(we.gameMode, we.hardcore);
+        std::string const mode  = clampWithEllipsis(r, WorldScanner::gameModeLabel(we.gameMode, we.hardcore), tw);
         float const       modeW = std::ceil(r.measureText(mode, 1.0f));
         r.drawText(
             Rect::xywh(tx, y + 21.0f, tw, 9.0f),
@@ -128,7 +129,15 @@ void MenuRouter::renderWorlds(
         );
         std::string const suffix = WorldScanner::infoSuffix(we);
         if (!suffix.empty() && modeW < tw) {
-            drawFormattedText(r, Rect::xywh(tx + modeW, y + 21.0f, tw - modeW, 9.0f), suffix, kGrayText, 1.0f, TextAlign::Left, true);
+            drawFormattedText(
+                r,
+                Rect::xywh(tx + modeW, y + 21.0f, tw - modeW, 9.0f),
+                clampWithEllipsis(r, suffix, tw - modeW),
+                kGrayText,
+                1.0f,
+                TextAlign::Left,
+                true
+            );
         }
 
         mListRows.emplace_back(rowRect, idx);
