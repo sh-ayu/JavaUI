@@ -70,6 +70,8 @@ Puts your own resource packs above those of a server or world. Off by default.
 
 ## Android (preview)
 
+**The Android version is still unstable.** Expect display problems and crashes.
+
 Java-style menus with touch controls for LeviLauncher on Android. It is made for **Minecraft Bedrock 1.26.71.1 (ARM64) only** and does nothing on other versions. So far it has been tested on one phone, a Xiaomi 13T.
 
 **Included** — title, world list, server list, pause, loading, saving and disconnect screens, the player list (a button on the pause menu), status effects and the sidebar scoreboard.

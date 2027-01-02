@@ -8,7 +8,7 @@
 - Android: joining a server no longer stays on the connecting screen while Bedrock waits for an answer in one of its own dialogs.
 - Android: parts of Bedrock's loading screen hidden by JavaUI are shown again when the screen changes.
 
-The Android package now has the same version number as the Windows version.
+The Android package now has the same version number as the Windows version. It is still unstable.
 
 ### 修正
 
@@ -16,7 +16,7 @@ The Android package now has the same version number as the Windows version.
 - Android 版: サーバー接続中に統合版の確認画面が隠れ、接続中のまま進まなくなることがある不具合を直しました。
 - Android 版: JavaUI が隠した統合版の読み込み画面の部品を、画面の切り替え時に元に戻します。
 
-Android 版のバージョン番号を Windows 版にそろえました。
+Android 版のバージョン番号を Windows 版にそろえました。Android 版はまだ不安定です。
 
 ## v1.1.2
 
